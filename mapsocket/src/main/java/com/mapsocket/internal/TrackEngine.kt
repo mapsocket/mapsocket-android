@@ -1,0 +1,190 @@
+package com.mapsocket.internal
+
+import com.mapsocket.LocationFix
+import com.mapsocket.MapSocketError
+import com.mapsocket.TrackResult
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+/** Filled in automatically on every track call. */
+internal data class DeviceInfo(
+    val deviceType: String = "Android",
+    val deviceOS: String,
+    val deviceMake: String,
+    val deviceModel: String,
+)
+
+internal object IsoTime {
+    /** ISO-8601 UTC with milliseconds, e.g. `2026-12-11T09:30:00.000Z`. (java.time needs API 26; minSdk is 23.) */
+    fun format(millis: Long): String {
+        val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        f.timeZone = TimeZone.getTimeZone("UTC")
+        return f.format(Date(millis))
+    }
+}
+
+internal object TrackBody {
+    const val MAX_METADATA_KEYS = 32
+
+    fun build(
+        userId: String,
+        fix: LocationFix,
+        stopped: Boolean,
+        foreground: Boolean,
+        deviceId: String,
+        device: DeviceInfo,
+        description: String?,
+        metadata: Map<String, Any?>?,
+    ): JSONObject {
+        val o = JSONObject()
+            .put("userId", userId)
+            .put("deviceId", deviceId)
+            .put("latitude", fix.latitude)
+            .put("longitude", fix.longitude)
+        fix.accuracy?.let { o.put("accuracy", it) }
+        o.put("stopped", stopped)
+            .put("foreground", foreground)
+            .put("mocked", fix.mocked)
+            .put("deviceType", device.deviceType)
+            .put("deviceOS", device.deviceOS.take(64))
+            .put("deviceMake", device.deviceMake.take(64))
+            .put("deviceModel", device.deviceModel.take(64))
+            .put("recordedAt", IsoTime.format(fix.recordedAtMillis))
+        description?.let { o.put("description", it) }
+        metadata?.let { o.put("metadata", kotlinToJson(it)) }
+        return o
+    }
+}
+
+internal sealed class TrackOutcome {
+    /** Results for queued fixes that were replayed before this one, oldest first. */
+    abstract val replayed: List<TrackResult>
+
+    data class Sent(val result: TrackResult, override val replayed: List<TrackResult>) : TrackOutcome()
+    data class Skipped(val reason: SkipReason, override val replayed: List<TrackResult> = emptyList()) : TrackOutcome()
+
+    /** The call failed in a way worth retrying later; the fix is in the offline queue. */
+    data class Queued(val error: MapSocketError, override val replayed: List<TrackResult>) : TrackOutcome()
+
+    /** The call failed for good (bad request, bad key, plan limit…); nothing was queued. */
+    data class Failed(val error: MapSocketError, override val replayed: List<TrackResult>) : TrackOutcome()
+}
+
+/**
+ * The decision path from a location fix to `POST /v1/track`: skip rules, stationary detection, the offline queue and
+ * replay. Pure Kotlin so it runs in JVM unit tests; the Android layer only turns `Location`s into [LocationFix]es.
+ */
+internal class TrackEngine(
+    private val api: ApiClient,
+    private val store: StateStore,
+    private val queue: TrackQueue,
+    private val device: DeviceInfo,
+    private val detector: StationaryDetector = StationaryDetector(),
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val retry: RetryPolicy = RetryPolicy(),
+) {
+    private val mutex = Mutex()
+
+    /**
+     * Handles one fix. [stopWhenStationary] comes from the tracking options; [force] (used by trackOnce) sends even
+     * while stationary.
+     */
+    suspend fun process(
+        fix: LocationFix,
+        foreground: Boolean,
+        stopWhenStationary: Boolean = false,
+        force: Boolean = false,
+    ): TrackOutcome = mutex.withLock {
+        val userId = store.userId
+            ?: return@withLock TrackOutcome.Failed(
+                MapSocketError(0, MapSocketError.MISSING_USER_ID, "Call MapSocket.setUserId() before tracking."),
+                emptyList(),
+            )
+        TrackRules.skipReason(fix, clock())?.let { return@withLock TrackOutcome.Skipped(it) }
+
+        val previous = store.stationary
+        val st = detector.update(previous, fix)
+        if (!force && stopWhenStationary && st.stopped && !st.newAnchor && previous?.stoppedSent == true) {
+            return@withLock TrackOutcome.Skipped(SkipReason.STATIONARY)
+        }
+
+        val body = TrackBody.build(
+            userId = userId,
+            fix = fix,
+            stopped = st.stopped,
+            foreground = foreground,
+            deviceId = store.deviceId,
+            device = device,
+            description = store.description,
+            metadata = store.metadata,
+        )
+
+        val replayed = mutableListOf<TrackResult>()
+        val replayError = replayQueue(replayed)
+        if (replayError != null) {
+            // Keep the order: this fix goes behind the ones still waiting.
+            queue.add(body)
+            store.stationary = st.state.copy(stoppedSent = st.stopped)
+            return@withLock TrackOutcome.Queued(replayError, replayed)
+        }
+
+        try {
+            val json = api.track(body)
+            store.stationary = st.state.copy(stoppedSent = st.stopped)
+            TrackOutcome.Sent(JsonModels.trackResult(json, fix, st.stopped), replayed)
+        } catch (e: MapSocketError) {
+            if (retry.isRetryable(e)) {
+                queue.add(body)
+                store.stationary = st.state.copy(stoppedSent = st.stopped)
+                TrackOutcome.Queued(e, replayed)
+            } else {
+                store.stationary = st.state
+                TrackOutcome.Failed(e, replayed)
+            }
+        }
+    }
+
+    /** Sends whatever is queued, oldest first. Public for "replay now" triggers (e.g. connectivity coming back). */
+    suspend fun flush(): Pair<List<TrackResult>, MapSocketError?> = mutex.withLock {
+        val replayed = mutableListOf<TrackResult>()
+        val error = replayQueue(replayed)
+        replayed to error
+    }
+
+    /** Returns the retryable error that stopped the replay, or null when the queue is empty. */
+    private suspend fun replayQueue(into: MutableList<TrackResult>): MapSocketError? {
+        while (true) {
+            val body = queue.peek() ?: return null
+            try {
+                val json = api.track(body)
+                queue.removeFirst()
+                into += JsonModels.trackResult(json, fixOf(body), body.optBoolean("stopped"))
+            } catch (e: MapSocketError) {
+                if (retry.isRetryable(e)) return e
+                // The API rejected it for good; it will never succeed, so drop it and go on.
+                queue.removeFirst()
+            }
+        }
+    }
+
+    private fun fixOf(body: JSONObject): LocationFix? = runCatching {
+        LocationFix(
+            latitude = body.getDouble("latitude"),
+            longitude = body.getDouble("longitude"),
+            accuracy = body.dbl("accuracy"),
+            recordedAtMillis = parseIso(body.optString("recordedAt")) ?: 0L,
+            mocked = body.optBoolean("mocked"),
+        )
+    }.getOrNull()
+
+    private fun parseIso(s: String): Long? = runCatching {
+        val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        f.timeZone = TimeZone.getTimeZone("UTC")
+        f.parse(s)?.time
+    }.getOrNull()
+}

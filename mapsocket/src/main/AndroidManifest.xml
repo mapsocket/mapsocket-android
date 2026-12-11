@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- The continuous preset's foreground service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!--
+      Not declared here, add them in your app when you need them:
+      ACCESS_BACKGROUND_LOCATION (tracking while the app is closed; Google Play reviews it)
+      POST_NOTIFICATIONS (shows the continuous preset's notification on Android 13+)
+    -->
+
+    <application>
+        <receiver
+            android:name="com.mapsocket.internal.LocationUpdatesReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.mapsocket.action.LOCATION_UPDATE" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name="com.mapsocket.internal.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name="com.mapsocket.internal.MapSocketForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+    </application>
+</manifest>

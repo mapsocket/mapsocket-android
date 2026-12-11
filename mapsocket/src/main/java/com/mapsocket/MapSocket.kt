@@ -1,0 +1,529 @@
+package com.mapsocket
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.location.Location
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import com.mapsocket.internal.AndroidLocation
+import com.mapsocket.internal.ApiClient
+import com.mapsocket.internal.ApiConfig
+import com.mapsocket.internal.DEFAULT_BASE_URL
+import com.mapsocket.internal.DEFAULT_TIMEOUT_MILLIS
+import com.mapsocket.internal.DeviceInfo
+import com.mapsocket.internal.FileQueueStorage
+import com.mapsocket.internal.KeyValidator
+import com.mapsocket.internal.Logger
+import com.mapsocket.internal.MapSocketForegroundService
+import com.mapsocket.internal.PrefsStateStore
+import com.mapsocket.internal.SkipReason
+import com.mapsocket.internal.StateStore
+import com.mapsocket.internal.TrackBody
+import com.mapsocket.internal.TrackEngine
+import com.mapsocket.internal.TrackOutcome
+import com.mapsocket.internal.TrackQueue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * The MapSocket Android SDK.
+ *
+ * ```kotlin
+ * MapSocket.initialize(context, "pk_live_example")
+ * MapSocket.setUserId("courier-118")
+ * val result = MapSocket.trackOnce()
+ * MapSocket.startTracking(TrackingOptions.RESPONSIVE)
+ * ```
+ *
+ * Results arrive as Flows ([events], [locations], [errors]), through [addListener], and — when the app was started in
+ * the background — through a [MapSocketReceiver] subclass declared in the manifest.
+ */
+public object MapSocket {
+    /** The SDK version, also sent in the `User-Agent`. */
+    public const val VERSION: String = BuildConfig.SDK_VERSION
+
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val main = Handler(Looper.getMainLooper())
+    private val lock = Any()
+
+    @Volatile private var appContext: Context? = null
+    @Volatile private var store: StateStore? = null
+    @Volatile private var api: ApiClient? = null
+    @Volatile private var engine: TrackEngine? = null
+
+    private val listeners = CopyOnWriteArrayList<MapSocketListener>()
+
+    private val _events = MutableSharedFlow<GeoEvent>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val _locations =
+        MutableSharedFlow<LocationUpdate>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val _errors =
+        MutableSharedFlow<MapSocketError>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Every event from every track call (trackOnce, background tracking and replayed offline fixes). */
+    @JvmStatic
+    public val events: SharedFlow<GeoEvent> = _events.asSharedFlow()
+
+    /** Every location fix the SDK handled, with what happened to it. */
+    @JvmStatic
+    public val locations: SharedFlow<LocationUpdate> = _locations.asSharedFlow()
+
+    /** Background tracking errors. Errors from calls you make are thrown to you instead. */
+    @JvmStatic
+    public val errors: SharedFlow<MapSocketError> = _errors.asSharedFlow()
+
+    /* ---------------- setup ---------------- */
+
+    /**
+     * Sets the SDK up. Call it once, early (e.g. in `Application.onCreate`). Secret (`sk_`) keys are refused.
+     * If tracking was on before the app was closed, it resumes.
+     *
+     * @throws MapSocketError [MapSocketError.SECRET_KEY_NOT_ALLOWED] for an `sk_` key, [MapSocketError.INVALID_KEY]
+     *   for anything that isn't a `pk_` key.
+     */
+    @JvmStatic
+    @JvmOverloads
+    public fun initialize(context: Context, publishableKey: String, options: MapSocketOptions = MapSocketOptions()) {
+        KeyValidator.requirePublishable(publishableKey)
+        val ctx = context.applicationContext ?: context
+        synchronized(lock) {
+            val s = stateStore(ctx)
+            s.publishableKey = publishableKey.trim()
+            s.baseUrl = options.baseUrl
+            s.timeoutMillis = options.timeoutMillis
+            s.logLevel = options.logLevel.name
+            build(ctx, s)
+        }
+        Logger.i("Initialized MapSocket $VERSION")
+        resumeTrackingIfEnabled(ctx)
+    }
+
+    /** Whether [initialize] has run in this process (or the SDK restored itself for background work). */
+    @JvmStatic
+    public fun isInitialized(): Boolean = engine != null
+
+    /* ---------------- user ---------------- */
+
+    /**
+     * The id MapSocket knows this user (or device) by, 1–128 characters. Required before tracking; kept across
+     * launches. Pass null to clear it.
+     */
+    @JvmStatic
+    public fun setUserId(userId: String?) {
+        if (userId != null) validate(userId.isNotEmpty() && userId.length <= 128, "userId must be 1–128 characters.")
+        val s = requireStore()
+        if (s.userId != userId) s.stationary = null
+        s.userId = userId
+    }
+
+    @JvmStatic
+    public fun getUserId(): String? = requireStore().userId
+
+    /** A description stored with the user (≤ 256 characters). Null clears it. */
+    @JvmStatic
+    public fun setDescription(description: String?) {
+        if (description != null) validate(description.length <= 256, "description can be at most 256 characters.")
+        requireStore().description = description
+    }
+
+    @JvmStatic
+    public fun getDescription(): String? = requireStore().description
+
+    /** Custom data stored with the user (≤ 32 keys; JSON-compatible values). Null clears it. */
+    @JvmStatic
+    public fun setMetadata(metadata: Map<String, Any?>?) {
+        if (metadata != null) {
+            validate(metadata.size <= TrackBody.MAX_METADATA_KEYS, "metadata can have at most 32 keys.")
+        }
+        requireStore().metadata = metadata
+    }
+
+    @JvmStatic
+    public fun getMetadata(): Map<String, Any?>? = requireStore().metadata
+
+    /** A random id the SDK generated for this install, sent as `deviceId`. */
+    @JvmStatic
+    public fun getDeviceId(): String = requireStore().deviceId
+
+    /* ---------------- permissions ---------------- */
+
+    /**
+     * Asks for the next step of location permissions (see [MapSocketPermissions]). Pass `background = true` to go on
+     * to "Allow all the time" once foreground access is granted. Returns false when nothing needed asking.
+     */
+    @JvmStatic
+    @JvmOverloads
+    public fun requestPermissions(activity: Activity, background: Boolean = false): Boolean =
+        MapSocketPermissions.request(activity, background)
+
+    /* ---------------- tracking ---------------- */
+
+    /**
+     * Gets one fresh location and sends it (one `POST /v1/track`). Queued fixes from earlier failures are sent first,
+     * in order.
+     *
+     * @throws MapSocketError on failure. When the failure was the network, a rate limit or a server error the fix is
+     *   also queued and sent later; [MapSocketError.LOCATION_SKIPPED] when the fix was too inaccurate.
+     */
+    @JvmStatic
+    public suspend fun trackOnce(): TrackResult {
+        val ctx = requireContext()
+        val engine = requireEngine()
+        if (requireStore().userId == null) {
+            throw MapSocketError(0, MapSocketError.MISSING_USER_ID, "Call MapSocket.setUserId() before tracking.")
+        }
+        if (!MapSocketPermissions.hasLocationPermission(ctx)) {
+            throw MapSocketError(0, MapSocketError.PERMISSION_DENIED, "Location permission isn't granted.")
+        }
+        val location = try {
+            AndroidLocation.currentLocation(ctx, DesiredAccuracy.HIGH)
+        } catch (e: SecurityException) {
+            throw MapSocketError(0, MapSocketError.PERMISSION_DENIED, "Location permission isn't granted.", cause = e)
+        } ?: throw MapSocketError(0, MapSocketError.LOCATION_UNAVAILABLE, "The device couldn't get a location.")
+        val fix = AndroidLocation.toFix(location)
+        val outcome = engine.process(fix, AndroidLocation.isAppInForeground(), force = true)
+        deliver(ctx, fix, outcome, reportErrors = false)
+        return when (outcome) {
+            is TrackOutcome.Sent -> outcome.result
+            is TrackOutcome.Skipped ->
+                throw MapSocketError(0, MapSocketError.LOCATION_SKIPPED, outcome.reason.message)
+            is TrackOutcome.Queued -> throw outcome.error
+            is TrackOutcome.Failed -> throw outcome.error
+        }
+    }
+
+    /** [trackOnce] for callers without coroutines. [callback] runs on the main thread. */
+    @JvmStatic
+    public fun trackOnce(callback: TrackCallback) {
+        scope.launch {
+            val (result, error) = try {
+                trackOnce() to null
+            } catch (e: MapSocketError) {
+                null to e
+            } catch (e: Exception) {
+                null to MapSocketError(0, "unknown", e.message ?: e.javaClass.simpleName, cause = e)
+            }
+            main.post { callback.onComplete(result, error) }
+        }
+    }
+
+    /**
+     * Starts background tracking with a preset ([TrackingOptions.EFFICIENT], [TrackingOptions.RESPONSIVE],
+     * [TrackingOptions.CONTINUOUS]) or custom options. The choice is kept, and tracking resumes after the app restarts
+     * and after a reboot. Background updates while the app is closed need
+     * [ACCESS_BACKGROUND_LOCATION][MapSocketPermissions.hasBackgroundLocationPermission] — or `continuous`, whose
+     * foreground service keeps the app running.
+     *
+     * @throws MapSocketError [MapSocketError.MISSING_USER_ID] or [MapSocketError.PERMISSION_DENIED].
+     */
+    @JvmStatic
+    @JvmOverloads
+    public fun startTracking(options: TrackingOptions = TrackingOptions.RESPONSIVE) {
+        val ctx = requireContext()
+        val s = requireStore()
+        if (s.userId == null) {
+            throw MapSocketError(0, MapSocketError.MISSING_USER_ID, "Call MapSocket.setUserId() before tracking.")
+        }
+        if (!MapSocketPermissions.hasLocationPermission(ctx)) {
+            throw MapSocketError(0, MapSocketError.PERMISSION_DENIED, "Location permission isn't granted.")
+        }
+        s.trackingOptions = options.toJson().toString()
+        s.trackingEnabled = true
+        startUpdates(ctx, options)
+        Logger.i("Tracking started (${options.preset}).")
+    }
+
+    /** Stops background tracking and forgets that it was on. */
+    @JvmStatic
+    public fun stopTracking() {
+        val ctx = requireContext()
+        requireStore().trackingEnabled = false
+        stopUpdates(ctx)
+        Logger.i("Tracking stopped.")
+    }
+
+    /** Whether background tracking is on (kept across launches). */
+    @JvmStatic
+    public fun isTracking(): Boolean = store?.trackingEnabled ?: false
+
+    /** The options tracking runs with, or null when it has never been started. */
+    @JvmStatic
+    public fun getTrackingOptions(): TrackingOptions? = TrackingOptions.fromJson(store?.trackingOptions)
+
+    /* ---------------- listeners ---------------- */
+
+    @JvmStatic
+    public fun addListener(listener: MapSocketListener) {
+        listeners.addIfAbsent(listener)
+    }
+
+    @JvmStatic
+    public fun removeListener(listener: MapSocketListener) {
+        listeners.remove(listener)
+    }
+
+    /* ---------------- context, places, elevation ---------------- */
+
+    /** What is at a point (geofences, place, country, state) without tracking anyone. `GET /v1/context`. */
+    @JvmStatic
+    public suspend fun getContext(latitude: Double, longitude: Double): ContextResult =
+        requireApi().context(latitude, longitude)
+
+    /**
+     * Places near a point. `GET /v1/search/places`.
+     *
+     * @param radius meters, up to 10,000.
+     * @param limit 1–100.
+     * @param chains chain slugs to filter on.
+     * @param categories categories to filter on.
+     */
+    @JvmStatic
+    public suspend fun searchPlaces(
+        latitude: Double,
+        longitude: Double,
+        radius: Double? = null,
+        limit: Int? = null,
+        chains: List<String>? = null,
+        categories: List<String>? = null,
+    ): List<Place> = requireApi().searchPlaces(latitude, longitude, radius, limit, chains, categories)
+
+    /** Ground elevation for 1–100 points. `GET /v1/elevation`. */
+    @JvmStatic
+    public suspend fun getElevation(
+        points: List<Coordinate>,
+        units: ElevationUnits = ElevationUnits.METERS,
+    ): ElevationResult = requireApi().elevation(points, units)
+
+    /* ---------------- trips ---------------- */
+
+    /** Starts a trip for the current user. `POST /v1/trips`. The trip becomes the active one. */
+    @JvmStatic
+    public suspend fun startTrip(options: TripOptions): TripResult {
+        val s = requireStore()
+        val userId = s.userId
+            ?: throw MapSocketError(0, MapSocketError.MISSING_USER_ID, "Call MapSocket.setUserId() before starting a trip.")
+        val result = requireApi().createTrip(userId, options)
+        s.activeTripId = result.trip.id
+        deliverEvents(requireContext(), result.events, null, null)
+        return result
+    }
+
+    /**
+     * Updates a trip. `PATCH /v1/trips/{id}`; [tripId] is the trip's id or your externalId, defaulting to the active
+     * trip.
+     */
+    @JvmStatic
+    @JvmOverloads
+    public suspend fun updateTrip(update: TripUpdate, tripId: String? = null): TripResult {
+        val s = requireStore()
+        val id = tripId ?: s.activeTripId
+            ?: throw MapSocketError(0, MapSocketError.INVALID_REQUEST, "No active trip; pass a trip id.")
+        val result = requireApi().updateTrip(id, update)
+        val status = result.trip.status
+        if (status == TripStatus.COMPLETED || status == TripStatus.CANCELED || status == TripStatus.EXPIRED) {
+            if (s.activeTripId == result.trip.id || s.activeTripId == id) s.activeTripId = null
+        }
+        deliverEvents(requireContext(), result.events, null, null)
+        return result
+    }
+
+    /** Marks a trip completed (default: the active trip). */
+    @JvmStatic
+    @JvmOverloads
+    public suspend fun completeTrip(tripId: String? = null): TripResult =
+        updateTrip(TripUpdate(TripStatus.COMPLETED), tripId)
+
+    /** Cancels a trip (default: the active trip). */
+    @JvmStatic
+    @JvmOverloads
+    public suspend fun cancelTrip(tripId: String? = null): TripResult =
+        updateTrip(TripUpdate(TripStatus.CANCELED), tripId)
+
+    /** The id of the trip started with [startTrip] and not yet completed or canceled. */
+    @JvmStatic
+    public fun getActiveTripId(): String? = store?.activeTripId
+
+    /* ---------------- internals ---------------- */
+
+    private fun validate(ok: Boolean, message: String) {
+        if (!ok) throw MapSocketError(0, MapSocketError.INVALID_REQUEST, message)
+    }
+
+    private fun stateStore(ctx: Context): StateStore =
+        store ?: PrefsStateStore(ctx.getSharedPreferences(PrefsStateStore.FILE, Context.MODE_PRIVATE)).also { store = it }
+
+    private fun build(ctx: Context, s: StateStore) {
+        val key = s.publishableKey ?: return
+        Logger.level = runCatching { LogLevel.valueOf(s.logLevel ?: "") }.getOrDefault(LogLevel.WARNING)
+        val client = ApiClient(
+            ApiConfig(
+                publishableKey = key,
+                baseUrl = s.baseUrl ?: DEFAULT_BASE_URL,
+                timeoutMillis = s.timeoutMillis.takeIf { it > 0 } ?: DEFAULT_TIMEOUT_MILLIS,
+                userAgent = "mapsocket-android/$VERSION",
+            ),
+        )
+        val device = DeviceInfo(
+            deviceOS = "Android ${Build.VERSION.RELEASE}",
+            deviceMake = Build.MANUFACTURER ?: "unknown",
+            deviceModel = Build.MODEL ?: "unknown",
+        )
+        val queue = TrackQueue(FileQueueStorage(File(ctx.filesDir, "mapsocket/track-queue.json")))
+        appContext = ctx
+        api = client
+        engine = TrackEngine(client, s, queue, device)
+    }
+
+    /** Rebuilds the SDK from saved settings when the process was started for background work. */
+    internal fun restore(context: Context): Boolean {
+        if (engine != null) return true
+        val ctx = context.applicationContext ?: context
+        synchronized(lock) {
+            if (engine != null) return true
+            val s = stateStore(ctx)
+            if (s.publishableKey == null) return false
+            runCatching { build(ctx, s) }.onFailure { Logger.e("Couldn't restore MapSocket", it) }
+        }
+        return engine != null
+    }
+
+    internal fun savedTrackingOptions(context: Context): TrackingOptions? {
+        restore(context)
+        return TrackingOptions.fromJson(store?.trackingOptions)
+    }
+
+    internal fun resumeTrackingIfEnabled(context: Context) {
+        if (!restore(context)) return
+        val s = store ?: return
+        if (!s.trackingEnabled) return
+        if (!MapSocketPermissions.hasLocationPermission(context)) {
+            Logger.w("Tracking was on but location permission is gone; not resuming.")
+            return
+        }
+        val options = TrackingOptions.fromJson(s.trackingOptions) ?: TrackingOptions.RESPONSIVE
+        if (options.foregroundService && MapSocketForegroundService.running) return
+        runCatching { startUpdates(context, options) }.onFailure { Logger.e("Couldn't resume tracking", it) }
+    }
+
+    private fun startUpdates(ctx: Context, options: TrackingOptions) {
+        if (options.foregroundService) {
+            AndroidLocation.removeBackgroundUpdates(ctx)
+            try {
+                ContextCompat.startForegroundService(ctx, Intent(ctx, MapSocketForegroundService::class.java))
+            } catch (e: RuntimeException) {
+                // ForegroundServiceStartNotAllowedException (Android 12+) when started from the background.
+                Logger.w("Couldn't start the foreground service (${e.javaClass.simpleName}); using background updates.")
+                fallBackToBackgroundUpdates(ctx, options)
+            }
+        } else {
+            ctx.stopService(Intent(ctx, MapSocketForegroundService::class.java))
+            AndroidLocation.requestBackgroundUpdates(ctx, options)
+        }
+    }
+
+    internal fun fallBackToBackgroundUpdates(ctx: Context, options: TrackingOptions) {
+        try {
+            AndroidLocation.requestBackgroundUpdates(ctx, options)
+        } catch (e: SecurityException) {
+            Logger.e("Location permission missing; can't track.", e)
+            emitError(ctx, MapSocketError(0, MapSocketError.PERMISSION_DENIED, "Location permission isn't granted."))
+        }
+    }
+
+    private fun stopUpdates(ctx: Context) {
+        AndroidLocation.removeBackgroundUpdates(ctx)
+        ctx.stopService(Intent(ctx, MapSocketForegroundService::class.java))
+    }
+
+    /** A fix from the PendingIntent receiver or the foreground service. */
+    internal suspend fun handleBackgroundLocation(context: Context, location: Location) {
+        if (!restore(context)) {
+            Logger.w("Got a location but MapSocket was never initialized; stopping updates.")
+            AndroidLocation.removeBackgroundUpdates(context)
+            return
+        }
+        val s = store ?: return
+        if (!s.trackingEnabled) {
+            // A stale registration (e.g. stopTracking from another process); clean it up.
+            stopUpdates(context)
+            return
+        }
+        val options = TrackingOptions.fromJson(s.trackingOptions) ?: TrackingOptions.RESPONSIVE
+        val fix = AndroidLocation.toFix(location)
+        val outcome = requireEngine().process(fix, AndroidLocation.isAppInForeground(), options.stopWhenStationary)
+        deliver(context, fix, outcome, reportErrors = true)
+    }
+
+    private fun deliver(ctx: Context, fix: LocationFix, outcome: TrackOutcome, reportErrors: Boolean) {
+        outcome.replayed.forEach { deliverEvents(ctx, it.events, it.user, it.rawJson) }
+        val update = when (outcome) {
+            is TrackOutcome.Sent -> LocationUpdate(fix, outcome.result.stopped, LocationUpdateStatus.SENT)
+            is TrackOutcome.Queued -> LocationUpdate(fix, false, LocationUpdateStatus.QUEUED)
+            is TrackOutcome.Failed -> LocationUpdate(fix, false, LocationUpdateStatus.FAILED)
+            is TrackOutcome.Skipped -> LocationUpdate(
+                fix, outcome.reason == SkipReason.STATIONARY, LocationUpdateStatus.SKIPPED, outcome.reason.name.lowercase(),
+            )
+        }
+        _locations.tryEmit(update)
+        main.post { listeners.forEach { it.onLocationUpdated(update) } }
+        broadcast(ctx, MapSocketReceiver.ACTION_LOCATION) {
+            putExtra(MapSocketReceiver.EXTRA_LOCATION, MapSocketReceiver.locationUpdateToJson(update))
+        }
+        when (outcome) {
+            is TrackOutcome.Sent -> deliverEvents(ctx, outcome.result.events, outcome.result.user, outcome.result.rawJson)
+            is TrackOutcome.Queued -> {
+                Logger.w("Track call queued: ${outcome.error.message}")
+                if (reportErrors) emitError(ctx, outcome.error)
+            }
+            is TrackOutcome.Failed -> {
+                Logger.e("Track call failed: ${outcome.error.message}")
+                if (reportErrors) emitError(ctx, outcome.error)
+            }
+            is TrackOutcome.Skipped -> Logger.d("Location skipped: ${outcome.reason.message}")
+        }
+    }
+
+    private fun deliverEvents(ctx: Context, events: List<GeoEvent>, user: TrackedUser?, rawJson: String?) {
+        if (events.isEmpty()) return
+        events.forEach { _events.tryEmit(it) }
+        main.post { listeners.forEach { it.onEvents(events, user) } }
+        if (rawJson != null) {
+            broadcast(ctx, MapSocketReceiver.ACTION_EVENTS) { putExtra(MapSocketReceiver.EXTRA_RESULT, rawJson) }
+        }
+    }
+
+    private fun emitError(ctx: Context, error: MapSocketError) {
+        _errors.tryEmit(error)
+        main.post { listeners.forEach { it.onError(error) } }
+        broadcast(ctx, MapSocketReceiver.ACTION_ERROR) {
+            putExtra(MapSocketReceiver.EXTRA_STATUS, error.status)
+            putExtra(MapSocketReceiver.EXTRA_CODE, error.code)
+            putExtra(MapSocketReceiver.EXTRA_MESSAGE, error.message)
+            error.retryAfter?.let { putExtra(MapSocketReceiver.EXTRA_RETRY_AFTER, it) }
+        }
+    }
+
+    /** Sent to this app's own package only, so manifest-declared receivers get it on Android 8+. */
+    private inline fun broadcast(ctx: Context, action: String, extras: Intent.() -> Unit) {
+        val intent = Intent(action).setPackage(ctx.packageName).apply(extras)
+        runCatching { ctx.sendBroadcast(intent) }
+    }
+
+    private fun requireContext(): Context = appContext ?: throw notInitialized()
+    private fun requireStore(): StateStore = store ?: throw notInitialized()
+    private fun requireApi(): ApiClient = api ?: throw notInitialized()
+    private fun requireEngine(): TrackEngine = engine ?: throw notInitialized()
+
+    private fun notInitialized() =
+        MapSocketError(0, MapSocketError.NOT_INITIALIZED, "Call MapSocket.initialize(context, publishableKey) first.")
+}

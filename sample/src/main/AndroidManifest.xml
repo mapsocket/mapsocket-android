@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- The SDK declares INTERNET, fine/coarse location, boot and foreground-service permissions itself. -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:name=".SampleApplication"
+        android:allowBackup="false"
+        android:icon="@android:drawable/ic_menu_mylocation"
+        android:label="MapSocket Sample"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Gets MapSocket events even when the app was started in the background. -->
+        <receiver
+            android:name=".SampleReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.mapsocket.action.EVENTS" />
+                <action android:name="com.mapsocket.action.ERROR" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>
