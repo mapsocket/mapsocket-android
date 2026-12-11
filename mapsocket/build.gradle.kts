@@ -65,7 +65,11 @@ kotlin {
 
 tasks.withType<Test>().configureEach {
     // Lets the JDK's HttpURLConnection send PATCH in unit tests (Android's accepts it natively).
-    jvmArgs("--add-opens=java.base/java.net=ALL-UNNAMED")
+    jvmArgs(
+        "--add-opens=java.base/java.net=ALL-UNNAMED",
+        "--add-opens=java.base/sun.net.www.protocol.https=ALL-UNNAMED",
+        "--add-opens=java.base/sun.net.www.protocol.http=ALL-UNNAMED",
+    )
 }
 
 dependencies {
