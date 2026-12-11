@@ -64,11 +64,27 @@ internal class UrlConnectionTransport : HttpTransport {
         try {
             conn.requestMethod = method
         } catch (e: ProtocolException) {
-            var cls: Class<*>? = conn.javaClass
-            while (cls != null && cls != HttpURLConnection::class.java) cls = cls.superclass
-            val field = (cls ?: throw e).getDeclaredField("method")
-            field.isAccessible = true
-            field.set(conn, method)
+            forceMethod(conn, method, e)
+            // The JDK's HTTPS connection is a wrapper that sends with an inner HTTP connection, which needs it too.
+            var c: Class<*>? = conn.javaClass
+            while (c != null && c != Any::class.java) {
+                val k: Class<*> = c
+                val delegate = runCatching { k.getDeclaredField("delegate") }.getOrNull()
+                if (delegate != null) {
+                    delegate.isAccessible = true
+                    (delegate.get(conn) as? HttpURLConnection)?.let { forceMethod(it, method, e) }
+                    break
+                }
+                c = c.superclass
+            }
         }
+    }
+
+    private fun forceMethod(conn: HttpURLConnection, method: String, e: ProtocolException) {
+        var cls: Class<*>? = conn.javaClass
+        while (cls != null && cls != HttpURLConnection::class.java) cls = cls.superclass
+        val field = (cls ?: throw e).getDeclaredField("method")
+        field.isAccessible = true
+        field.set(conn, method)
     }
 }
