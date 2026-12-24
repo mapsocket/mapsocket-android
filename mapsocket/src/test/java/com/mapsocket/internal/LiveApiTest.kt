@@ -22,7 +22,7 @@ class LiveApiTest {
         assumeTrue("MAPSOCKET_LIVE_PK not set", !pk.isNullOrEmpty())
         val base = System.getenv("MAPSOCKET_BASE_URL") ?: "https://api.mapsocket.com"
         val api = ApiClient(
-            ApiConfig(pk!!, baseUrl = base, timeoutMillis = 10_000, userAgent = "mapsocket-android/0.1.0"),
+            ApiConfig(pk!!, baseUrl = base, timeoutMillis = 10_000, userAgent = "mapsocket-android/0.1.1"),
             transport = UrlConnectionTransport(),
             retry = RetryPolicy(),
             ioDispatcher = Dispatchers.IO,

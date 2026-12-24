@@ -52,7 +52,7 @@ class ApiClientTest {
         assertEquals("POST", req.method)
         assertEquals("/v1/track", req.path)
         assertEquals("pk_live_example", req.getHeader("Authorization"))
-        assertEquals("mapsocket-android/0.1.0", req.getHeader("User-Agent"))
+        assertEquals("mapsocket-android/0.1.1", req.getHeader("User-Agent"))
         assertTrue(req.getHeader("Content-Type")!!.startsWith("application/json"))
         val sent = JSONObject(req.body.readUtf8())
         assertEquals("u1", sent.getString("userId"))
