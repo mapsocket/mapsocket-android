@@ -241,4 +241,86 @@ class TrackEngineTest {
         assertEquals(null, error)
         assertTrue(queue.isEmpty())
     }
+    /* ---------------- time zone ---------------- */
+
+    private fun engineIn(zone: String?, retry: RetryPolicy = RetryPolicy()) = TrackEngine(
+        TestApi(server, Dispatchers.IO, retry = retry).client, store, queue, device, clock = { now }, timeZone = { zone },
+    )
+
+    @Test fun everyTrackCallSendsTheTimeZone() = runTest {
+        val e = engineIn("Asia/Karachi")
+        repeat(2) { server.enqueue(json(TRACK_OK)) }
+        e.process(fix(), foreground = true)
+        assertEquals("Asia/Karachi", sentBody().getString("timeZone"))
+        now = NOW + 60_000
+        e.process(fix(lat = 38.72, at = now), foreground = false)
+        assertEquals("Asia/Karachi", sentBody().getString("timeZone"))
+    }
+
+    @Test fun theDefaultIsTheDevicesZone() = runTest {
+        val saved = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/Sao_Paulo"))
+            server.enqueue(json(TRACK_OK))
+            engine.process(fix(), foreground = true)
+            assertEquals("America/Sao_Paulo", sentBody().getString("timeZone"))
+            assertEquals("America/Sao_Paulo", TimeZones.deviceDefault())
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("GMT+05:30"))
+            assertEquals("a custom offset isn't an IANA name", null, TimeZones.deviceDefault())
+        } finally {
+            java.util.TimeZone.setDefault(saved)
+        }
+    }
+
+    @Test fun noZoneNoField() = runTest {
+        server.enqueue(json(TRACK_OK))
+        engineIn(null).process(fix(), foreground = true)
+        assertFalse(sentBody().has("timeZone"))
+    }
+
+    @Test fun aRefusedTimeZoneIsDroppedNotRetried() = runTest {
+        val e = engineIn("Mars/Olympus_Mons")
+        server.enqueue(apiError(400, "invalid_input", "timeZone: unknown time zone"))
+        server.enqueue(json(TRACK_OK))
+        val out = e.process(fix(), foreground = true)
+        assertTrue("the fix still goes through: $out", out is TrackOutcome.Sent)
+        assertEquals("Mars/Olympus_Mons", sentBody().getString("timeZone"))
+        assertFalse("sent once more, without it", sentBody().has("timeZone"))
+        assertTrue(e.timeZoneRejected)
+        // Later calls leave it out from the start: one request each.
+        server.enqueue(json(TRACK_OK))
+        now = NOW + 60_000
+        e.process(fix(lat = 38.72, at = now), foreground = true)
+        assertFalse(sentBody().has("timeZone"))
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun anotherValidationErrorKeepsTheTimeZoneAndIsntResent() = runTest {
+        val e = engineIn("Europe/Lisbon")
+        server.enqueue(apiError(400, "invalid_input", "metadata: too many keys"))
+        val out = e.process(fix(), foreground = true)
+        assertTrue(out is TrackOutcome.Failed)
+        assertEquals(1, server.requestCount)
+        assertFalse(e.timeZoneRejected)
+    }
+
+    @Test fun aQueuedFixWithARefusedTimeZoneIsReplayedWithoutIt() = runTest {
+        queue.add(JSONObject().put("userId", "u1").put("latitude", 1.0).put("longitude", 1.0).put("timeZone", "Mars/Olympus_Mons"))
+        server.enqueue(apiError(400, "invalid_input", "timeZone: unknown time zone"))
+        server.enqueue(json(TRACK_OK))
+        server.enqueue(json(TRACK_OK))
+        val out = engineIn("Mars/Olympus_Mons").process(fix(lat = 3.0), false) as TrackOutcome.Sent
+        assertEquals("the queued fix isn't lost", 1, out.replayed.size)
+        sentBody()
+        assertFalse(sentBody().has("timeZone"))
+        val fresh = sentBody()
+        assertEquals(3.0, fresh.getDouble("latitude"), 0.0)
+        assertFalse(fresh.has("timeZone"))
+    }
+
+    @Test fun trackBodyPutsTheTimeZoneOnlyWhenGiven() {
+        val with = TrackBody.build("u", fix(), false, true, "d", device, null, null, timeZone = "Asia/Tokyo")
+        assertEquals("Asia/Tokyo", with.getString("timeZone"))
+        assertFalse(TrackBody.build("u", fix(), false, true, "d", device, null, null).has("timeZone"))
+    }
 }

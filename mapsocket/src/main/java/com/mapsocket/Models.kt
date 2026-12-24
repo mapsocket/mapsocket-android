@@ -120,6 +120,47 @@ public data class GeoEvent(
     val rawJson: String,
 )
 
+/** A device integrity verdict from Play Integrity (Android) or App Attest (iOS), as MapSocket's server decided it. */
+public enum class AttestationVerdict(public val value: String) {
+    PASSED("passed"),
+    FAILED("failed"),
+
+    /** Google or Apple couldn't give a verdict this time; also used for a value this SDK version doesn't know. */
+    UNKNOWN("unknown");
+
+    public companion object {
+        @JvmStatic
+        public fun fromValue(value: String?): AttestationVerdict = entries.firstOrNull { it.value == value } ?: UNKNOWN
+    }
+}
+
+/**
+ * The device's last attestation, as the track response's `user.fraud.device` reports it.
+ *
+ * @property platform `android` or `ios`.
+ * @property attestedAt ISO-8601, when the verdict was made.
+ * @property expiresAt ISO-8601, when the verdict stops counting; null when it doesn't expire or isn't known.
+ */
+public data class DeviceAttestation(
+    val platform: String,
+    val verdict: AttestationVerdict,
+    val attestedAt: String?,
+    val expiresAt: String?,
+)
+
+/**
+ * The fraud check on the user's last fix (`user.fraud`). Every field the API returns (score, signals, reasons…) is in
+ * [rawJson].
+ *
+ * @property passed whether the fix passed the project's fraud checks.
+ * @property device the device's attestation, or null when the device hasn't attested.
+ */
+public data class UserFraud(
+    val passed: Boolean?,
+    val device: DeviceAttestation?,
+    val rawJson: String,
+)
+
 /** The user (device) as MapSocket stores it after a track call. */
 public data class TrackedUser(
     val userId: String,
@@ -136,6 +177,8 @@ public data class TrackedUser(
     val metadata: Map<String, Any?>,
     val lastSeenAt: String?,
     val updatedAt: String?,
+    /** The fraud check on the last fix, when the API sends one. */
+    val fraud: UserFraud? = null,
 )
 
 /**

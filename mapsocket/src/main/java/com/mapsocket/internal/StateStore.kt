@@ -18,6 +18,18 @@ internal interface StateStore {
     var stationary: StationaryState?
     var activeTripId: String?
 
+    /** Device attestation (Play Integrity) is on: the `attestation` initialize option. */
+    var attestationEnabled: Boolean
+
+    /** The `cloudProjectNumber` initialize option, for apps not distributed through Google Play. */
+    var cloudProjectNumber: Long?
+
+    /** Epoch millis before which no attestation is attempted (0: due now). */
+    var attestationNextAt: Long
+
+    /** Attestation runs in a row that ended in `unknown` or a retryable error; sets the backoff. */
+    var attestationFailures: Int
+
     /** A random id made once per install (not the hardware id), sent as `deviceId`. */
     val deviceId: String
 }
@@ -34,6 +46,10 @@ internal class InMemoryStateStore : StateStore {
     override var trackingOptions: String? = null
     override var stationary: StationaryState? = null
     override var activeTripId: String? = null
+    override var attestationEnabled: Boolean = false
+    override var cloudProjectNumber: Long? = null
+    override var attestationNextAt: Long = 0
+    override var attestationFailures: Int = 0
     override val deviceId: String = UUID.randomUUID().toString()
 }
 
@@ -91,6 +107,18 @@ internal class PrefsStateStore(private val prefs: SharedPreferences) : StateStor
     override var activeTripId: String?
         get() = str(ACTIVE_TRIP)
         set(v) = put(ACTIVE_TRIP, v)
+    override var attestationEnabled: Boolean
+        get() = prefs.getBoolean(ATTESTATION, false)
+        set(v) = prefs.edit().putBoolean(ATTESTATION, v).apply()
+    override var cloudProjectNumber: Long?
+        get() = if (prefs.contains(CLOUD_PROJECT)) prefs.getLong(CLOUD_PROJECT, 0) else null
+        set(v) = prefs.edit().apply { if (v == null) remove(CLOUD_PROJECT) else putLong(CLOUD_PROJECT, v) }.apply()
+    override var attestationNextAt: Long
+        get() = prefs.getLong(ATTESTATION_NEXT, 0)
+        set(v) = prefs.edit().putLong(ATTESTATION_NEXT, v).apply()
+    override var attestationFailures: Int
+        get() = prefs.getInt(ATTESTATION_FAILURES, 0)
+        set(v) = prefs.edit().putInt(ATTESTATION_FAILURES, v).apply()
 
     override val deviceId: String
         get() = synchronized(this) {
@@ -111,5 +139,9 @@ internal class PrefsStateStore(private val prefs: SharedPreferences) : StateStor
         private const val STATIONARY = "stationary"
         private const val ACTIVE_TRIP = "activeTripId"
         private const val DEVICE_ID = "deviceId"
+        private const val ATTESTATION = "attestationEnabled"
+        private const val CLOUD_PROJECT = "cloudProjectNumber"
+        private const val ATTESTATION_NEXT = "attestationNextAt"
+        private const val ATTESTATION_FAILURES = "attestationFailures"
     }
 }

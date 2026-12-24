@@ -34,6 +34,21 @@ internal object IsoTime {
     }
 }
 
+/** The device's time zone for the track body's `timeZone`. */
+internal object TimeZones {
+    /** Android's ids come from the IANA database; `GMT+05:30`-style custom zones aren't IANA names, so they're left out. */
+    fun deviceDefault(): String? = runCatching { TimeZone.getDefault().id }.getOrNull()?.takeIf(::isSendable)
+
+    fun isSendable(id: String): Boolean =
+        id.isNotBlank() && id.length <= 64 && !id.startsWith("GMT+") && !id.startsWith("GMT-")
+
+    /**
+     * The API refused the `timeZone` it was sent: `400 invalid_input` with the message naming the field (the API
+     * writes validation messages as "path: message").
+     */
+    fun isRejection(e: MapSocketError): Boolean = e.status == 400 && e.message.contains("timeZone")
+}
+
 internal object TrackBody {
     const val MAX_METADATA_KEYS = 32
 
@@ -46,6 +61,7 @@ internal object TrackBody {
         device: DeviceInfo,
         description: String?,
         metadata: Map<String, Any?>?,
+        timeZone: String? = null,
     ): JSONObject {
         val o = JSONObject()
             .put("userId", userId)
@@ -63,6 +79,7 @@ internal object TrackBody {
             .put("deviceMake", device.deviceMake.take(64))
             .put("deviceModel", device.deviceModel.take(64))
             .put("recordedAt", IsoTime.format(fix.recordedAtMillis))
+        timeZone?.let { o.put("timeZone", it) }
         // Weak signals for the server-side fraud score; never acted on here.
         device.emulator?.let { o.put("emulator", it) }
         device.rooted?.let { o.put("rooted", it) }
@@ -98,8 +115,14 @@ internal class TrackEngine(
     private val detector: StationaryDetector = StationaryDetector(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val retry: RetryPolicy = RetryPolicy(),
+    private val timeZone: () -> String? = TimeZones::deviceDefault,
 ) {
     private val mutex = Mutex()
+
+    /** The API refused this device's `timeZone` once; leave it out for the rest of the process. */
+    @Volatile
+    internal var timeZoneRejected: Boolean = false
+        private set
 
     /**
      * Handles one fix. [stopWhenStationary] comes from the tracking options; [force] (used by trackOnce) sends even
@@ -133,6 +156,7 @@ internal class TrackEngine(
             device = device,
             description = store.description,
             metadata = store.metadata,
+            timeZone = if (timeZoneRejected) null else timeZone(),
         )
 
         val replayed = mutableListOf<TrackResult>()
@@ -145,7 +169,7 @@ internal class TrackEngine(
         }
 
         try {
-            val json = api.track(body)
+            val json = sendTrack(body)
             store.stationary = st.state.copy(stoppedSent = st.stopped)
             TrackOutcome.Sent(JsonModels.trackResult(json, fix, st.stopped), replayed)
         } catch (e: MapSocketError) {
@@ -172,7 +196,7 @@ internal class TrackEngine(
         while (true) {
             val body = queue.peek() ?: return null
             try {
-                val json = api.track(body)
+                val json = sendTrack(body)
                 queue.removeFirst()
                 into += JsonModels.trackResult(json, fixOf(body), body.optBoolean("stopped"))
             } catch (e: MapSocketError) {
@@ -180,6 +204,24 @@ internal class TrackEngine(
                 // The API rejected it for good; it will never succeed, so drop it and go on.
                 queue.removeFirst()
             }
+        }
+    }
+
+    /**
+     * `POST /v1/track`. If the API refuses the `timeZone` (an id its time zone database doesn't know), the field is
+     * dropped: this call is sent once more without it, and later calls leave it out. The same value would only be
+     * refused again, so it is never retried as is.
+     */
+    private suspend fun sendTrack(body: JSONObject): JSONObject {
+        if (timeZoneRejected) body.remove("timeZone")
+        return try {
+            api.track(body)
+        } catch (e: MapSocketError) {
+            if (!body.has("timeZone") || !TimeZones.isRejection(e)) throw e
+            Logger.w("The API refused timeZone \"${body.opt("timeZone")}\"; sending track calls without it.")
+            timeZoneRejected = true
+            body.remove("timeZone")
+            api.track(body)
         }
     }
 

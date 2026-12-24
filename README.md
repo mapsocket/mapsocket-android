@@ -4,8 +4,9 @@ Location tracking, geofencing events, place and region context, elevation and tr
 [MapSocket API](https://mapsocket.com/docs/api/).
 
 - Kotlin, coroutines, minSdk 23, compile/target SDK 35
-- Depends only on AndroidX Core, Google Play Services Location and kotlinx-coroutines (HTTP is `HttpURLConnection`,
-  JSON is `org.json`)
+- Depends only on AndroidX Core, Google Play Services Location, Google Play Integrity (used only when you turn on
+  [device attestation](#device-attestation-play-integrity)) and kotlinx-coroutines (HTTP is `HttpURLConnection`, JSON
+  is `org.json`)
 - Version 0.1.1. MIT licence.
 
 ## Install
@@ -145,6 +146,8 @@ background, in which case the SDK falls back to background updates at the same r
 - Sends `stopped=true` once the device has stayed within ~75 m for 3 minutes.
 - Sends `foreground` (app state), `mocked` (Android's mock-location flag), `deviceType/OS/Make/Model`, a per-install
   random `deviceId`, and `recordedAt`.
+- Sends `timeZone`, the device's IANA time zone (`TimeZone.getDefault().id`, e.g. `Europe/Lisbon`), on every call.
+  If the API ever refuses the name, that fix is sent again without it and later calls leave it out.
 - Sends `speed` (m/s) and `course` (the fix's bearing, degrees 0–360) when the OS reports them (`hasSpeed()` /
   `hasBearing()`); left out otherwise.
 - Sends `emulator` (checks on `Build` fingerprint, model, product and hardware, e.g. `ranchu`, `goldfish`,
@@ -156,6 +159,68 @@ background, in which case the SDK falls back to background updates at the same r
   dropped) and replayed in order, with its original `recordedAt`, before the next one.
 - API calls retry up to 3 times with exponential backoff (honouring `Retry-After`) on 429 `rate_limited`,
   502/503/504 and network errors; never on other 4xx.
+
+### Device attestation (Play Integrity)
+
+Off by default. When it is on, the SDK proves to MapSocket that it runs in your genuine app on a device that passes
+Google Play's integrity checks, and the verdict feeds MapSocket's fraud checks (the track response reports it as
+`result.user?.fraud?.device`). It needs a paid plan, and Android 7.0 (API 24) or later: on older devices, and on
+devices without the Google Play Store, it does nothing.
+
+```kotlin
+MapSocket.initialize(this, "pk_live_example", MapSocketOptions(attestation = true))
+
+// Distributed only outside Google Play? Pass the number of the Cloud project with the Play Integrity API.
+MapSocket.initialize(
+    this, "pk_live_example",
+    MapSocketOptions(attestation = true, cloudProjectNumber = 123456789012L),
+)
+```
+
+What it does, all off the main thread (tracking never waits for it, and track calls work the same whether it
+succeeds, fails or never finishes):
+
+1. `POST /v1/fraud/challenge` for a single-use nonce (valid 5 minutes).
+2. A Play Integrity classic request (`IntegrityManager.requestIntegrityToken`) with that nonce.
+3. `POST /v1/fraud/attest` with the token. MapSocket decodes it with your service account and answers `passed`,
+   `failed` or `unknown`.
+
+It runs when the app starts (once a user id is set) and again once the verdict expires (the dashboard's "Reuse a
+verdict for", 24 hours by default), not on every launch: when it is next due is saved on the device. After an
+`unknown` verdict or a temporary error (network, Google's servers, `TOO_MANY_REQUESTS`) it tries again after 1 hour,
+then 2, 4, 8, 16, and every 24 hours. If Play Integrity can't run on the device (`PLAY_STORE_NOT_FOUND`, outdated Play
+Store or Play services, `API_NOT_AVAILABLE`…), or the project's plan or settings don't allow it yet, it waits 24 hours.
+A setup mistake only you can fix (`CLOUD_PROJECT_NUMBER_IS_INVALID`, a rejected key) is logged as an error and not
+tried again until the app restarts at least 24 hours later. It never asks for any permission.
+
+**Setup** (once per app):
+
+1. **Google Play Console:** open your app, go to **Protected with Play**, select **Get started** next to Play Integrity
+   API, and **Link Cloud project**. Google enables the Play Integrity API on the project when you link it. (Google's
+   guide: [Set up Play Integrity](https://developer.android.com/google/play/integrity/setup).)
+2. **Google Cloud console:** in that same project, create a service account and download a JSON key for it. MapSocket
+   uses it to ask Google to decrypt and verify your app's tokens (Google's
+   [decodeIntegrityToken](https://developer.android.com/google/play/integrity/classic#decrypt-verify-google-servers) flow), so the
+   Play Integrity quota is your project's.
+3. **MapSocket dashboard:** under **Settings → Geofencing**, in the fraud checks, turn on **Use device integrity
+   checks**, then under **Device attestation setup → Android · Play Integrity** set the **Package name** (your
+   application id) and upload the **Service account key**.
+
+Things to know from Google's documentation:
+
+- "By accessing or using the Play Integrity API, you agree to the Play Integrity API Terms of Service."
+  Read the [terms](https://developer.android.com/google/play/integrity/terms) before turning this on, and see
+  [how the API handles data](https://developer.android.com/google/play/integrity/terms#data-safety) for your Google
+  Play data safety form.
+- Token requests are limited per Cloud project ("a default daily limit of 10,000 total requests"); each device uses
+  about one per verdict period. Google takes quota increase requests for projects linked in the Play Console.
+- On `cloudProjectNumber`: "Apps exclusively distributed outside of Google Play and SDKs also have to specify their
+  Google Cloud project number through the setCloudProjectNumber() method. Apps on Google Play are linked to a Cloud
+  project in the Play Console and don't need to set the Cloud project number in the request." The tokens are decoded
+  with your service account, so it is your app's project that matters: set it only for apps not on Google Play.
+
+The Play Integrity library declares minSdk 24. The SDK's manifest overrides that (`tools:overrideLibrary`) so apps on
+minSdk 23 still build, and the SDK never calls it below API 24 or when `attestation` is off.
 
 ### Events while the app is closed
 
@@ -225,8 +290,9 @@ publishable key in `SampleApplication.kt` and run `./gradlew :sample:installDebu
 ./gradlew lint testDebugUnitTest assembleRelease
 ```
 
-The networking, retry, queue and tracking-decision code is plain Kotlin in `com.mapsocket.internal`, tested on the JVM
-against MockWebServer; no test calls the live API.
+The networking, retry, queue, tracking-decision and attestation-scheduling code is plain Kotlin in
+`com.mapsocket.internal`, tested on the JVM against MockWebServer; no test calls the live API. Play Integrity is
+behind an interface and faked in the tests.
 
 ## Licence
 

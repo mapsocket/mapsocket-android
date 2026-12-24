@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- **Device attestation (Play Integrity), opt-in.** New `MapSocketOptions(attestation = true)` and an optional
+  `cloudProjectNumber` (for apps distributed only outside Google Play). When on, the SDK gets a challenge from
+  `POST /v1/fraud/challenge`, a Play Integrity classic token for its nonce, and sends it to `POST /v1/fraud/attest`:
+  at start-up, again once the verdict expires, and with backoff (1 h doubling to 24 h) after an `unknown` verdict or a
+  temporary error. Play Integrity's error codes are mapped to retry later, skip for 24 h, or stop and log. It runs off
+  the main thread and track calls never wait for it. Needs a paid plan, the setup in the README, and Android 7.0+; it
+  does nothing on older devices. Adds no permissions. Apps that leave it off never call Play Integrity.
+- New dependency `com.google.android.play:integrity:1.7.0` (minSdk 24). The SDK's manifest sets
+  `tools:overrideLibrary` for it so apps on minSdk 23 still build; the SDK never calls it below API 24.
+- Track responses: `TrackedUser.fraud` (`UserFraud`: `passed`, `device`, `rawJson`), with `device` the device's last
+  attestation (`DeviceAttestation`: `platform`, `verdict` as `AttestationVerdict`, `attestedAt`, `expiresAt`) or null.
+- Track calls send `timeZone`, the device's IANA time zone (`TimeZone.getDefault().id`). If the API refuses it
+  (`400 invalid_input` naming `timeZone`), that fix is sent again without it and later calls in the process leave it
+  out.
+- **Tested with fakes only.** Play Integrity is behind an interface; the unit tests use a fake provider and a mock
+  API, and cover the order of calls, every error code's handling, the backoff, that tracking is never blocked, and the
+  `timeZone` field. The real `PlayIntegrityProvider` has not been run on a device: before releasing, check it on a real
+  device with an app installed from Google Play against a project with
+  attestation set up, and once with `cloudProjectNumber` for an app installed from outside Play.
+
 ## 0.1.1 — 2026-12-24
 
 - Track calls now send `speed` (m/s) and `course` (bearing, degrees) when the OS reports them, and leave them out

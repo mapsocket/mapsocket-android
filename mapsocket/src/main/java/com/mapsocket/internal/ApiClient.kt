@@ -1,5 +1,6 @@
 package com.mapsocket.internal
 
+import com.mapsocket.AttestationVerdict
 import com.mapsocket.ContextResult
 import com.mapsocket.Coordinate
 import com.mapsocket.ElevationResult
@@ -22,6 +23,10 @@ import kotlin.random.Random
 
 internal const val DEFAULT_BASE_URL = "https://api.mapsocket.com"
 internal const val DEFAULT_TIMEOUT_MILLIS = 10_000
+
+internal data class FraudChallenge(val nonce: String, val expiresAt: String?)
+
+internal data class FraudAttestResult(val verdict: AttestationVerdict, val expiresAt: String?)
 
 internal data class ApiConfig(
     val publishableKey: String,
@@ -76,6 +81,27 @@ internal class ApiClient(
     }
 
     suspend fun track(body: JSONObject): JSONObject = send("POST", "/v1/track", body = body)
+
+    /** `POST /v1/fraud/challenge`: a single-use nonce (43 base64url characters, valid 5 minutes). */
+    suspend fun fraudChallenge(userId: String, deviceId: String): FraudChallenge {
+        val body = JSONObject().put("platform", "android").put("userId", userId).put("deviceId", deviceId)
+        val json = send("POST", "/v1/fraud/challenge", body = body)
+        val nonce = json.str("nonce")
+            ?: throw MapSocketError(200, MapSocketError.INVALID_RESPONSE, "The challenge response has no nonce.")
+        return FraudChallenge(nonce, json.str("expiresAt"))
+    }
+
+    /** `POST /v1/fraud/attest` with a Play Integrity token made for [nonce]. */
+    suspend fun fraudAttest(userId: String, deviceId: String, nonce: String, token: String): FraudAttestResult {
+        val body = JSONObject()
+            .put("platform", "android")
+            .put("userId", userId)
+            .put("deviceId", deviceId)
+            .put("nonce", nonce)
+            .put("token", token)
+        val json = send("POST", "/v1/fraud/attest", body = body)
+        return FraudAttestResult(AttestationVerdict.fromValue(json.str("verdict")), json.str("expiresAt"))
+    }
 
     suspend fun context(latitude: Double, longitude: Double): ContextResult =
         JsonModels.context(send("GET", "/v1/context", query = listOf("coordinates" to latLng(latitude, longitude))))

@@ -1,5 +1,6 @@
 package com.mapsocket.internal
 
+import com.mapsocket.AttestationVerdict
 import com.mapsocket.GeoEventType
 import com.mapsocket.TrackResult
 import com.mapsocket.TrackingOptions
@@ -50,5 +51,26 @@ class ModelsTest {
         val custom = TrackingOptions.CONTINUOUS.copy(notificationTitle = "Delivering", preset = TrackingOptions.CUSTOM)
         assertEquals(custom, TrackingOptions.fromJson(custom.toJson().toString()))
         assertEquals(TrackingOptions.EFFICIENT, TrackingOptions.fromJson(TrackingOptions.EFFICIENT.toJson().toString()))
+    }
+    @Test fun userFraudDeviceIsParsed() {
+        val r = TrackResult.fromJson(
+            """{"user":{"userId":"u","fraud":{"passed":true,"score":0,"device":{"platform":"android","verdict":"passed","attestedAt":"2026-12-22T09:00:00.000Z","expiresAt":"2026-12-23T09:00:00.000Z"}}},"events":[]}""",
+        )
+        val fraud = r.user!!.fraud!!
+        assertEquals(true, fraud.passed)
+        val d = fraud.device!!
+        assertEquals("android", d.platform)
+        assertEquals(AttestationVerdict.PASSED, d.verdict)
+        assertEquals("2026-12-22T09:00:00.000Z", d.attestedAt)
+        assertEquals("2026-12-23T09:00:00.000Z", d.expiresAt)
+        assertTrue(fraud.rawJson.contains("\"score\":0"))
+    }
+
+    @Test fun noDeviceOrNoFraudIsNull() {
+        assertNull(TrackResult.fromJson("""{"user":{"userId":"u","fraud":{"passed":false,"device":null}}}""").user!!.fraud!!.device)
+        assertNull(TrackResult.fromJson(TRACK_OK).user!!.fraud)
+        val odd = TrackResult.fromJson("""{"user":{"userId":"u","fraud":{"device":{"platform":"ios","verdict":"maybe","attestedAt":null,"expiresAt":null}}}}""")
+        assertEquals(AttestationVerdict.UNKNOWN, odd.user!!.fraud!!.device!!.verdict)
+        assertNull(odd.user!!.fraud!!.device!!.expiresAt)
     }
 }
