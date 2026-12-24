@@ -5,7 +5,8 @@
 - **Device attestation (Play Integrity), opt-in.** New `MapSocketOptions(attestation = true)` and an optional
   `cloudProjectNumber` (for apps distributed only outside Google Play). When on, the SDK gets a challenge from
   `POST /v1/fraud/challenge`, a Play Integrity classic token for its nonce, and sends it to `POST /v1/fraud/attest`:
-  at start-up, again once the verdict expires, and with backoff (1 h doubling to 24 h) after an `unknown` verdict or a
+  at start-up, again shortly before the verdict expires (10% of its lifetime, at least 10 minutes, early; the lifetime
+  is measured on the server's clock), and with backoff (1 h doubling to 24 h) after an `unknown` verdict or a
   temporary error. Play Integrity's error codes are mapped to retry later, skip for 24 h, or stop and log. It runs off
   the main thread and track calls never wait for it. Needs a paid plan, the setup in the README, and Android 7.0+; it
   does nothing on older devices. Adds no permissions. Apps that leave it off never call Play Integrity.

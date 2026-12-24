@@ -30,6 +30,7 @@ import com.mapsocket.internal.TrackBody
 import com.mapsocket.internal.TrackEngine
 import com.mapsocket.internal.TrackOutcome
 import com.mapsocket.internal.TrackQueue
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -59,7 +60,11 @@ public object MapSocket {
     /** The SDK version, also sent in the `User-Agent`. */
     public const val VERSION: String = BuildConfig.SDK_VERSION
 
-    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** Background work. The handler logs anything that escapes a job instead of letting it crash the app. */
+    internal val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default +
+            CoroutineExceptionHandler { _, e -> Logger.e("Unexpected error in MapSocket background work", e) },
+    )
     private val main = Handler(Looper.getMainLooper())
     private val lock = Any()
     /** One attestation run at a time, across rebuilds of the SDK in this process. */
@@ -415,8 +420,14 @@ public object MapSocket {
      * overrides it so apps can keep minSdk 23). Otherwise the Play Integrity library is never loaded.
      */
     private fun attestorFor(ctx: Context, s: StateStore, client: ApiClient): Attestor? {
-        if (s.attestationEnabled && Build.VERSION.SDK_INT < AttestationGate.MIN_SDK) {
+        if (!s.attestationEnabled) return null
+        if (Build.VERSION.SDK_INT < AttestationGate.MIN_SDK) {
             Logger.i("Device attestation needs Android 7.0 (API 24) or later; off on this device.")
+            return null
+        }
+        if (!AttestationGate.libraryPresent()) {
+            Logger.w("Device attestation is on but the Play Integrity library isn't in this app; attestation is off.")
+            return null
         }
         return runCatching {
             AttestationGate.ifAllowed(s.attestationEnabled, Build.VERSION.SDK_INT) {

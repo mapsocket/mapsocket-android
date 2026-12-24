@@ -30,6 +30,9 @@ internal interface StateStore {
     /** Attestation runs in a row that ended in `unknown` or a retryable error; sets the backoff. */
     var attestationFailures: Int
 
+    /** How long the last verdict lasts (millis, by the server's clock); 0 before the first one. */
+    var attestationLifetime: Long
+
     /** A random id made once per install (not the hardware id), sent as `deviceId`. */
     val deviceId: String
 }
@@ -50,6 +53,7 @@ internal class InMemoryStateStore : StateStore {
     override var cloudProjectNumber: Long? = null
     override var attestationNextAt: Long = 0
     override var attestationFailures: Int = 0
+    override var attestationLifetime: Long = 0
     override val deviceId: String = UUID.randomUUID().toString()
 }
 
@@ -119,6 +123,9 @@ internal class PrefsStateStore(private val prefs: SharedPreferences) : StateStor
     override var attestationFailures: Int
         get() = prefs.getInt(ATTESTATION_FAILURES, 0)
         set(v) = prefs.edit().putInt(ATTESTATION_FAILURES, v).apply()
+    override var attestationLifetime: Long
+        get() = prefs.getLong(ATTESTATION_LIFETIME, 0)
+        set(v) = prefs.edit().putLong(ATTESTATION_LIFETIME, v).apply()
 
     override val deviceId: String
         get() = synchronized(this) {
@@ -143,5 +150,6 @@ internal class PrefsStateStore(private val prefs: SharedPreferences) : StateStor
         private const val CLOUD_PROJECT = "cloudProjectNumber"
         private const val ATTESTATION_NEXT = "attestationNextAt"
         private const val ATTESTATION_FAILURES = "attestationFailures"
+        private const val ATTESTATION_LIFETIME = "attestationLifetime"
     }
 }

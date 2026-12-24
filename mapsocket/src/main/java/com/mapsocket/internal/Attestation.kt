@@ -122,9 +122,24 @@ internal object AttestationGate {
     /** The Play Integrity library's minSdk. */
     const val MIN_SDK = 24
 
+    /** A class from the Play Integrity library; if it can't load, the app doesn't ship the library. */
+    const val LIBRARY_CLASS = "com.google.android.play.core.integrity.IntegrityManagerFactory"
+
     /** [create] runs only when the app turned attestation on and the device is on [MIN_SDK]+. */
     fun <T> ifAllowed(enabled: Boolean, sdkInt: Int, create: () -> T): T? =
         if (enabled && sdkInt >= MIN_SDK) create() else null
+
+    /**
+     * Whether [className] loads (without initializing it). False when an app excludes the Play Integrity library, for
+     * example in a build flavour without Google Play services.
+     */
+    fun libraryPresent(className: String = LIBRARY_CLASS, loader: ClassLoader? = AttestationGate::class.java.classLoader): Boolean =
+        try {
+            Class.forName(className, false, loader)
+            true
+        } catch (e: Throwable) {
+            false
+        }
 }
 
 /** How one attestation run ended. */
@@ -147,7 +162,7 @@ internal sealed class AttestOutcome {
 
 /**
  * Device attestation: `POST /v1/fraud/challenge`, a Play Integrity token for its nonce, then `POST /v1/fraud/attest`.
- * Due at start-up, again once the last verdict's `expiresAt` has passed, and after an `unknown` verdict or a transient
+ * Due at start-up, again shortly before the last verdict's `expiresAt` (see [renewAfter]), and after an `unknown` verdict or a transient
  * error with backoff (1 h, doubling, at most 24 h). When it is next due is kept in [store], so restarting the app
  * doesn't attest again: Google asks that classic requests be infrequent, not every time the app comes to the
  * foreground (https://developer.android.com/google/play/integrity/classic).
@@ -171,13 +186,14 @@ internal class Attestor(
 
     /**
      * A run is due: not stopped in this process, a user id is set, and the next-run time has come. A next-run time
-     * further off than any real wait ([MAX_WAIT]) means the device clock was wrong when it was set: due now.
+     * further off than the schedule ever sets (24 h, or the last verdict's lifetime if longer) was set while the
+     * device clock was ahead: due now, so a corrected clock doesn't stop attestation for months.
      */
     fun isDue(): Boolean {
         if (stopped || store.userId == null) return false
         val now = clock()
         val nextAt = store.attestationNextAt
-        return now >= nextAt || nextAt - now > MAX_WAIT
+        return now >= nextAt || nextAt - now > max(DAY, store.attestationLifetime)
     }
 
     /** Starts a run in [scope] when one is due and none is going. Returns at once. */
@@ -195,7 +211,9 @@ internal class Attestor(
             attempt(userId, deviceId, newChallengeOnBadNonce = true)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Throwable, not Exception: a NoClassDefFoundError (Play Integrity missing from the app) or any other
+            // Error here must never reach the scope and crash the app.
             retryLater("unexpected ${e.javaClass.simpleName}: ${e.message}", null)
         }
     }
@@ -225,22 +243,41 @@ internal class Attestor(
             }
             return apiError("attest", e)
         }
-        return verdict(result)
+        return verdict(challenge, result)
     }
 
-    private fun verdict(result: FraudAttestResult): AttestOutcome {
+    private fun verdict(challenge: FraudChallenge, result: FraudAttestResult): AttestOutcome {
         val now = clock()
         if (result.verdict == AttestationVerdict.UNKNOWN) {
             return AttestOutcome.Verdict(AttestationVerdict.UNKNOWN, backOff("Google gave no verdict (unknown)", null))
         }
-        // Again once the verdict expires. At least an hour from now, so a clock or server oddity can't loop.
-        val expires = result.expiresAt?.let(::parseIsoMillis)
-        val nextAt = max(expires ?: (now + DAY), now + HOUR)
+        val lifetime = lifetime(challenge, result, now)
+        val nextAt = now + renewAfter(lifetime)
+        store.attestationLifetime = lifetime
         store.attestationFailures = 0
         store.attestationNextAt = nextAt
         Logger.i("Device attestation: ${result.verdict.value}, expires ${result.expiresAt ?: "(not given)"}.")
         return AttestOutcome.Verdict(result.verdict, nextAt)
     }
+
+    /**
+     * How long the verdict lasts, from the server's clock only: the challenge was issued 5 minutes before its
+     * `expiresAt`, so the lifetime is `attest.expiresAt - challenge.expiresAt + 5 min`, whatever the device clock
+     * says. Falls back to the device clock if the challenge has no expiry, and to a day if the verdict has none.
+     */
+    private fun lifetime(challenge: FraudChallenge, result: FraudAttestResult, now: Long): Long {
+        val expires = result.expiresAt?.let(::parseIsoMillis) ?: return DAY
+        val issued = challenge.expiresAt?.let(::parseIsoMillis)?.minus(CHALLENGE_LIFETIME) ?: now
+        return expires - issued
+    }
+
+    /**
+     * When to attest again: ahead of expiry, by 10% of the lifetime or 10 minutes, whichever is more, so a fix sent
+     * around the expiry still has a fresh verdict. (A run starts only around a track call or start-up, so renewing
+     * exactly at expiry would leave the next fix without one.) At least [MIN_RENEW] away, so nothing can loop.
+     */
+    private fun renewAfter(lifetime: Long): Long =
+        max(MIN_RENEW, lifetime - max(RENEW_LEAD, lifetime / 10))
 
     private fun integrityError(e: IntegrityProviderException): AttestOutcome {
         val what = "Play Integrity ${PlayIntegrityCodes.name(e.errorCode)}"
@@ -308,8 +345,14 @@ internal class Attestor(
         const val HOUR = 60 * MINUTE
         const val DAY = 24 * HOUR
 
-        /** The longest wait the schedule ever sets: a verdict lasts at most 168 h (the dashboard's maximum). */
-        const val MAX_WAIT = 168 * HOUR
+        /** How long a challenge nonce lasts (the API's 5 minutes). */
+        const val CHALLENGE_LIFETIME = 5 * MINUTE
+
+        /** Renew at least this long before a verdict expires. */
+        const val RENEW_LEAD = 10 * MINUTE
+
+        /** Never schedule the next run sooner than this after a verdict. */
+        const val MIN_RENEW = 10 * MINUTE
 
         private val iso = Regex("""^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:?\d{2})$""")
 

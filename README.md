@@ -186,8 +186,9 @@ succeeds, fails or never finishes):
 3. `POST /v1/fraud/attest` with the token. MapSocket decodes it with your service account and answers `passed`,
    `failed` or `unknown`.
 
-It runs when the app starts (once a user id is set) and again once the verdict expires (the dashboard's "Reuse a
-verdict for", 24 hours by default), not on every launch: when it is next due is saved on the device. After an
+It runs when the app starts (once a user id is set) and again shortly before the verdict expires (the dashboard's
+"Reuse a verdict for", 24 hours by default; renewed 10% of that, at least 10 minutes, early, so fixes around the
+expiry still have a fresh verdict), not on every launch: when it is next due is saved on the device. After an
 `unknown` verdict or a temporary error (network, Google's servers, `TOO_MANY_REQUESTS`) it tries again after 1 hour,
 then 2, 4, 8, 16, and every 24 hours. If Play Integrity can't run on the device (`PLAY_STORE_NOT_FOUND`, outdated Play
 Store or Play services, `API_NOT_AVAILABLE`…), or the project's plan or settings don't allow it yet, it waits 24 hours.
@@ -221,7 +222,9 @@ Things to know from Google's documentation:
   with your service account, so it is your app's project that matters: set it only for apps not on Google Play.
 
 The Play Integrity library declares minSdk 24. The SDK's manifest overrides that (`tools:overrideLibrary`) so apps on
-minSdk 23 still build, and the SDK never calls it below API 24 or when `attestation` is off.
+minSdk 23 still build, and the SDK never calls it below API 24 or when `attestation` is off. If an app leaves the
+library out (for example a build flavour without Google Play services), attestation turns itself off with one log
+line.
 
 ### Events while the app is closed
 

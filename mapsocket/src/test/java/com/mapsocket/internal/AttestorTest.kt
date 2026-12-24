@@ -2,6 +2,7 @@ package com.mapsocket.internal
 
 import com.mapsocket.AttestationVerdict
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -108,9 +109,11 @@ class AttestorTest {
         assertEquals(nonce1, attest.getString("nonce"))
         assertEquals("token-for-$nonce1", attest.getString("token"))
 
-        val expires = Attestor.parseIsoMillis("2025-12-12T08:00:00.000Z")!!
-        assertEquals(AttestOutcome.Verdict(AttestationVerdict.PASSED, expires), out)
-        assertEquals(expires, store.attestationNextAt)
+        // A 24 h verdict (issued at NOW by the server's clock) is renewed 10% early: after 21.6 h.
+        val renew = NOW + day - day / 10
+        assertEquals(AttestOutcome.Verdict(AttestationVerdict.PASSED, renew), out)
+        assertEquals(renew, store.attestationNextAt)
+        assertEquals(day, store.attestationLifetime)
         assertEquals(0, store.attestationFailures)
     }
 
@@ -127,36 +130,61 @@ class AttestorTest {
         respond("/v1/fraud/attest", verdict("failed", "2025-12-11T14:00:00.000Z"))
         val out = attestor(FakeIntegrity()).run()
         assertEquals(AttestationVerdict.FAILED, (out as AttestOutcome.Verdict).verdict)
-        assertEquals(NOW + 6 * hour, store.attestationNextAt)
+        assertEquals("6 h lifetime, renewed 36 min early", NOW + 6 * hour - 36 * Attestor.MINUTE, store.attestationNextAt)
     }
 
-    @Test fun dueAtStartUpThenOnlyOnceTheVerdictExpires() = runTest {
+    @Test fun dueAtStartUpThenOnlyAheadOfExpiry() = runTest {
         val a = attestor(FakeIntegrity())
         assertTrue("due at start-up", a.isDue())
         respond("/v1/fraud/challenge", challengeOk())
         respond("/v1/fraud/attest", verdict("passed", "2025-12-12T08:00:00.000Z"))
         a.run()
         assertFalse(a.isDue())
-        now = NOW + day - 1
-        assertFalse("not before expiresAt", a.isDue())
+        val renew = NOW + day - day / 10
+        now = renew - 1
+        assertFalse("not before the renewal time", a.isDue())
         // A restart (a new Attestor on the same store) doesn't attest again either.
         assertFalse(attestor(FakeIntegrity()).isDue())
-        now = NOW + day
-        assertTrue("due once expiresAt has passed", a.isDue())
+        now = renew
+        assertTrue("due before expiresAt, so the next fix still has a fresh verdict", a.isDue())
+        assertTrue(now < Attestor.parseIsoMillis("2025-12-12T08:00:00.000Z")!!)
     }
 
-    @Test fun aVerdictExpiringAlmostAtOnceStillWaitsAnHour() = runTest {
+    @Test fun aShortVerdictIsRenewedTenMinutesEarly() = runTest {
+        respond("/v1/fraud/challenge", challengeOk())
+        respond("/v1/fraud/attest", verdict("passed", "2025-12-11T09:00:00.000Z"))
+        attestor(FakeIntegrity()).run()
+        assertEquals("1 h lifetime: 10 min is more than 10%", NOW + 50 * Attestor.MINUTE, store.attestationNextAt)
+    }
+
+    @Test fun aVerdictExpiringAlmostAtOnceStillWaitsTenMinutes() = runTest {
         respond("/v1/fraud/challenge", challengeOk())
         respond("/v1/fraud/attest", verdict("passed", "2025-12-11T08:00:01.000Z"))
         attestor(FakeIntegrity()).run()
-        assertEquals(NOW + hour, store.attestationNextAt)
+        assertEquals(NOW + 10 * Attestor.MINUTE, store.attestationNextAt)
     }
 
-    @Test fun noExpiryOnAPassMeansTryAgainInADay() = runTest {
+    @Test fun theLifetimeComesFromTheServersClockNotTheDevices() = runTest {
+        // The device clock is 3 h behind the server's. Renewal is 21.6 h from now on the device's own clock: not at
+        // the server's expiresAt read on the device clock (which would be 3 h late).
+        now = NOW - 3 * hour
+        respond("/v1/fraud/challenge", challengeOk())
+        respond("/v1/fraud/attest", verdict("passed", "2025-12-12T08:00:00.000Z"))
+        attestor(FakeIntegrity()).run()
+        assertEquals(now + day - day / 10, store.attestationNextAt)
+        // And 3 h ahead.
+        now = NOW + 3 * hour
+        respond("/v1/fraud/challenge", challengeOk())
+        respond("/v1/fraud/attest", verdict("passed", "2025-12-12T08:00:00.000Z"))
+        attestor(FakeIntegrity()).run()
+        assertEquals(now + day - day / 10, store.attestationNextAt)
+    }
+
+    @Test fun noExpiryOnAPassMeansADayLifetime() = runTest {
         respond("/v1/fraud/challenge", challengeOk())
         respond("/v1/fraud/attest", verdict("passed", null))
         attestor(FakeIntegrity()).run()
-        assertEquals(NOW + day, store.attestationNextAt)
+        assertEquals(NOW + day - day / 10, store.attestationNextAt)
     }
 
     @Test fun noUserIdMeansNoRequests() = runTest {
@@ -282,6 +310,34 @@ class AttestorTest {
         assertEquals(hour, store.attestationNextAt - now)
     }
 
+    @Test fun anErrorFromPlayIntegrityNeverEscapes() = runTest {
+        respond("/v1/fraud/challenge", challengeOk())
+        val missing = object : IntegrityProvider {
+            override suspend fun requestToken(nonce: String, cloudProjectNumber: Long?): String =
+                throw NoClassDefFoundError("com/google/android/play/core/integrity/IntegrityManagerFactory")
+        }
+        assertTrue(attestor(missing).run() is AttestOutcome.RetryLater)
+    }
+
+    @Test fun anErrorNeverReachesTheScope() {
+        respond("/v1/fraud/challenge", challengeOk())
+        val missing = object : IntegrityProvider {
+            override suspend fun requestToken(nonce: String, cloudProjectNumber: Long?): String =
+                throw NoClassDefFoundError("IntegrityManagerFactory")
+        }
+        val escaped = CopyOnWriteArrayList<Throwable>()
+        // A scope whose handler records anything that escapes (without one, it would crash the process).
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> escaped += e })
+        try {
+            val job = attestor(missing).maybeStart(scope)
+            runBlocking { withTimeout(5_000) { job!!.join() } }
+            assertTrue("nothing escaped: $escaped", escaped.isEmpty())
+            assertFalse(job!!.isCancelled)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun anUnexpectedExceptionNeverEscapes() = runTest {
         respond("/v1/fraud/challenge", challengeOk())
         val broken = object : IntegrityProvider {
@@ -320,10 +376,33 @@ class AttestorTest {
 
     @Test fun aNextRunSetByAWrongClockIsDueAtOnce() {
         val a = attestor(FakeIntegrity())
-        store.attestationNextAt = NOW + 168 * hour
-        assertFalse("a verdict can last 168 h", a.isDue())
-        store.attestationNextAt = NOW + 400 * day
-        assertTrue("the clock was far ahead when it was set", a.isDue())
+        // No verdict yet: backoffs and skips never wait more than a day.
+        store.attestationNextAt = NOW + day
+        assertFalse(a.isDue())
+        store.attestationNextAt = NOW + day + 1
+        assertTrue("more than a day off: set while the clock was ahead", a.isDue())
+        // A 7-day verdict: up to its lifetime is believable, beyond it isn't.
+        store.attestationLifetime = 168 * hour
+        store.attestationNextAt = NOW + 150 * hour
+        assertFalse(a.isDue())
+        store.attestationNextAt = NOW + 90 * day
+        assertTrue(a.isDue())
+    }
+
+    @Test fun aClockAheadDuringARunDoesntStopAttestationForMonths() = runTest {
+        // The clock is 60 days ahead during a run that backs off, then gets corrected.
+        now = NOW + 60 * day
+        respond("/v1/fraud/challenge", apiError(503, "unavailable"))
+        assertTrue(attestor(FakeIntegrity()).run() is AttestOutcome.RetryLater)
+        now = NOW
+        assertTrue(attestor(FakeIntegrity()).isDue())
+        // The same after a verdict.
+        now = NOW + 60 * day
+        respond("/v1/fraud/challenge", challengeOk())
+        respond("/v1/fraud/attest", verdict("passed", "2025-12-12T08:00:00.000Z"))
+        attestor(FakeIntegrity()).run()
+        now = NOW
+        assertTrue(attestor(FakeIntegrity()).isDue())
     }
 
     @Test fun rateLimitedIsRetriedByTheClientThenBacksOff() = runTest {
@@ -462,6 +541,15 @@ class AttestorTest {
         assertEquals(0, made)
         assertNotNull(AttestationGate.ifAllowed(enabled = true, sdkInt = 24) { made++ })
         assertEquals(1, made)
+    }
+
+    @Test fun aMissingPlayIntegrityLibraryIsDetected() {
+        assertTrue("on the test classpath", AttestationGate.libraryPresent())
+        assertFalse(AttestationGate.libraryPresent("com.google.android.play.core.integrity.NotHere"))
+        assertEquals(
+            com.google.android.play.core.integrity.IntegrityManagerFactory::class.java.name,
+            AttestationGate.LIBRARY_CLASS,
+        )
     }
 
     @Test fun parsesIsoTimes() {

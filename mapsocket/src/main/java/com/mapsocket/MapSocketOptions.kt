@@ -14,7 +14,8 @@ public enum class LogLevel { NONE, ERROR, WARNING, INFO, DEBUG }
  * @property timeoutMillis per-request timeout.
  * @property attestation device attestation with Google Play Integrity, for MapSocket's fraud checks. Off by default.
  *   When on, the SDK asks MapSocket for a challenge, gets a Play Integrity token for it and sends it back, off the main
- *   thread: at start-up, again when the verdict expires, and with backoff after errors. Tracking never waits for it.
+ *   thread: at start-up, again shortly before the verdict expires, and with backoff after errors. Tracking never
+ *   waits for it.
  *   Needs a paid plan, the setup in the README (Google Cloud project, service account, package name in the
  *   dashboard) and Android 7.0 (API 24) or later; on older devices it does nothing.
  * @property cloudProjectNumber the Google Cloud project number with the Play Integrity API, sent with each token
