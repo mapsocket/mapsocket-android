@@ -15,7 +15,8 @@ internal fun fix(
     at: Long = NOW,
     speed: Double? = null,
     mocked: Boolean = false,
-) = LocationFix(lat, lng, accuracy, at, speed, mocked)
+    course: Double? = null,
+) = LocationFix(lat, lng, accuracy, at, speed, mocked, course)
 
 /** An ApiClient on a MockWebServer that records waits instead of sleeping. */
 internal class TestApi(

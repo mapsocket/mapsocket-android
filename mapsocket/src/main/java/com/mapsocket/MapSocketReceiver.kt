@@ -83,6 +83,7 @@ public abstract class MapSocketReceiver : BroadcastReceiver() {
             .put("recordedAtMillis", u.location.recordedAtMillis)
             .put("speed", u.location.speed ?: JSONObject.NULL)
             .put("mocked", u.location.mocked)
+            .put("course", u.location.course ?: JSONObject.NULL)
             .put("stopped", u.stopped)
             .put("status", u.status.name)
             .put("skipReason", u.skipReason ?: JSONObject.NULL)
@@ -97,6 +98,7 @@ public abstract class MapSocketReceiver : BroadcastReceiver() {
                 recordedAtMillis = o.getLong("recordedAtMillis"),
                 speed = if (o.isNull("speed")) null else o.getDouble("speed"),
                 mocked = o.optBoolean("mocked"),
+                course = if (o.isNull("course")) null else o.getDouble("course"),
             )
             return LocationUpdate(
                 location = fix,

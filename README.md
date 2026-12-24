@@ -127,6 +127,13 @@ background, in which case the SDK falls back to background updates at the same r
 - Sends `stopped=true` once the device has stayed within ~75 m for 3 minutes.
 - Sends `foreground` (app state), `mocked` (Android's mock-location flag), `deviceType/OS/Make/Model`, a per-install
   random `deviceId`, and `recordedAt`.
+- Sends `speed` (m/s) and `course` (the fix's bearing, degrees 0–360) when the OS reports them (`hasSpeed()` /
+  `hasBearing()`); left out otherwise.
+- Sends `emulator` (checks on `Build` fingerprint, model, product and hardware, e.g. `ranchu`, `goldfish`,
+  `sdk_gphone…`, Genymotion) and `rooted` (best effort: a `test-keys` build, `su` binaries in the usual places, or
+  Superuser / SuperSU / Magisk files). Both only add to MapSocket's server-side fraud score: the SDK never blocks or
+  behaves differently on the device because of them. They need no extra permissions: no package queries, nothing is
+  executed, only file-existence checks, run once off the main thread.
 - If a call fails because of the network, a rate limit or a server error, the fix is queued (up to 50, oldest
   dropped) and replayed in order, with its original `recordedAt`, before the next one.
 - API calls retry up to 3 times with exponential backoff (honouring `Retry-After`) on 429 `rate_limited`,

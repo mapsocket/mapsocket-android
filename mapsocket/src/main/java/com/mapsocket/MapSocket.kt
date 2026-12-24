@@ -14,11 +14,13 @@ import com.mapsocket.internal.ApiConfig
 import com.mapsocket.internal.DEFAULT_BASE_URL
 import com.mapsocket.internal.DEFAULT_TIMEOUT_MILLIS
 import com.mapsocket.internal.DeviceInfo
+import com.mapsocket.internal.EmulatorCheck
 import com.mapsocket.internal.FileQueueStorage
 import com.mapsocket.internal.KeyValidator
 import com.mapsocket.internal.Logger
 import com.mapsocket.internal.MapSocketForegroundService
 import com.mapsocket.internal.PrefsStateStore
+import com.mapsocket.internal.RootCheck
 import com.mapsocket.internal.SkipReason
 import com.mapsocket.internal.StateStore
 import com.mapsocket.internal.TrackBody
@@ -377,7 +379,11 @@ public object MapSocket {
             deviceOS = "Android ${Build.VERSION.RELEASE}",
             deviceMake = Build.MANUFACTURER ?: "unknown",
             deviceModel = Build.MODEL ?: "unknown",
+            emulator = runCatching { EmulatorCheck.fromBuild() }.getOrNull(),
+            rootedCheck = RootCheck::fromDevice,
         )
+        // The root check stats a few files: run it off the caller's thread now so no track call waits for it.
+        scope.launch { device.rooted }
         val queue = TrackQueue(FileQueueStorage(File(ctx.filesDir, "mapsocket/track-queue.json")))
         appContext = ctx
         api = client
