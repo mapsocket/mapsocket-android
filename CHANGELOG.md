@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Track calls now send `speed` (m/s) and `course` (bearing, degrees) when the OS reports them, and leave them out
+  otherwise. `speed` was already read from the fix but not sent. `LocationFix` gains `course` (a new last parameter
+  with a default, so existing calls still compile), and `MapSocketReceiver`'s location JSON carries it.
+- Track calls send `emulator` (`Build` fingerprint/model/hardware checks) and `rooted` (best-effort: `test-keys`, `su`
+  binaries, root-manager files) for MapSocket's fraud score. They never block or change anything on the device and
+  need no new permissions.
+
 ## 0.1.0
 
 First release.

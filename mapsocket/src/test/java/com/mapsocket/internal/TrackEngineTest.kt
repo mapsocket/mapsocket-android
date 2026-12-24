@@ -74,6 +74,56 @@ class TrackEngineTest {
         assertFalse(b.getBoolean("foreground"))
     }
 
+    @Test fun speedCourseAndDeviceSignalsAreSent() = runTest {
+        val checks = mutableListOf<Unit>()
+        val signalled = DeviceInfo(
+            deviceOS = "Android 15",
+            deviceMake = "Google",
+            deviceModel = "Pixel 9",
+            emulator = false,
+            rootedCheck = { checks += Unit; true },
+        )
+        val e = TrackEngine(TestApi(server, Dispatchers.IO).client, store, queue, signalled, clock = { now })
+        repeat(2) { server.enqueue(json(TRACK_OK)) }
+        e.process(fix(speed = 4.5, course = 182.0), foreground = true)
+        val b = sentBody()
+        assertEquals(4.5, b.getDouble("speed"), 0.0)
+        assertEquals(182.0, b.getDouble("course"), 0.0)
+        assertFalse(b.getBoolean("emulator"))
+        assertTrue(b.getBoolean("rooted"))
+        assertFalse("webdriver is browser-only", b.has("webdriver"))
+        now = NOW + 60_000
+        e.process(fix(at = now), foreground = true)
+        sentBody()
+        assertEquals("the root check runs once", 1, checks.size)
+    }
+
+    @Test fun unknownSpeedCourseAndUncheckedSignalsAreOmitted() = runTest {
+        server.enqueue(json(TRACK_OK))
+        engine.process(fix(speed = null, course = null), foreground = false)
+        val b = sentBody()
+        assertFalse(b.has("speed"))
+        assertFalse(b.has("course"))
+        assertFalse(b.has("emulator"))
+        assertFalse(b.has("rooted"))
+    }
+
+    @Test fun invalidSpeedAndCourseAreNeverSent() = runTest {
+        server.enqueue(json(TRACK_OK))
+        engine.process(fix(speed = -1.0, course = -1.0), foreground = false)
+        val b = sentBody()
+        assertFalse(b.has("speed"))
+        assertFalse(b.has("course"))
+    }
+
+    @Test fun aFailingRootCheckIsOmitted() = runTest {
+        val d = DeviceInfo(deviceOS = "Android 15", deviceMake = "Google", deviceModel = "Pixel 9", rootedCheck = { error("boom") })
+        val e = TrackEngine(TestApi(server, Dispatchers.IO).client, store, queue, d, clock = { now })
+        server.enqueue(json(TRACK_OK))
+        assertTrue(e.process(fix(), foreground = false) is TrackOutcome.Sent)
+        assertFalse(sentBody().has("rooted"))
+    }
+
     @Test fun missingAccuracyIsOmitted() = runTest {
         server.enqueue(json(TRACK_OK))
         engine.process(fix(accuracy = null), foreground = false)

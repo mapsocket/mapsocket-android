@@ -17,7 +17,13 @@ internal data class DeviceInfo(
     val deviceOS: String,
     val deviceMake: String,
     val deviceModel: String,
-)
+    /** `Build` fields look like an emulator; null when not checked. */
+    val emulator: Boolean? = null,
+    /** Best-effort root check; touches the file system, so it runs once, on first use. Null when not checked. */
+    private val rootedCheck: (() -> Boolean)? = null,
+) {
+    val rooted: Boolean? by lazy { rootedCheck?.let { runCatching(it).getOrNull() } }
+}
 
 internal object IsoTime {
     /** ISO-8601 UTC with milliseconds, e.g. `2026-12-11T09:30:00.000Z`. (java.time needs API 26; minSdk is 23.) */
@@ -47,6 +53,8 @@ internal object TrackBody {
             .put("latitude", fix.latitude)
             .put("longitude", fix.longitude)
         fix.accuracy?.let { o.put("accuracy", it) }
+        fix.speed?.takeIf { it.isFinite() && it >= 0.0 }?.let { o.put("speed", it) }
+        fix.course?.takeIf { it.isFinite() && it in 0.0..360.0 }?.let { o.put("course", it) }
         o.put("stopped", stopped)
             .put("foreground", foreground)
             .put("mocked", fix.mocked)
@@ -55,6 +63,9 @@ internal object TrackBody {
             .put("deviceMake", device.deviceMake.take(64))
             .put("deviceModel", device.deviceModel.take(64))
             .put("recordedAt", IsoTime.format(fix.recordedAtMillis))
+        // Weak signals for the server-side fraud score; never acted on here.
+        device.emulator?.let { o.put("emulator", it) }
+        device.rooted?.let { o.put("rooted", it) }
         description?.let { o.put("description", it) }
         metadata?.let { o.put("metadata", kotlinToJson(it)) }
         return o
@@ -178,7 +189,9 @@ internal class TrackEngine(
             longitude = body.getDouble("longitude"),
             accuracy = body.dbl("accuracy"),
             recordedAtMillis = parseIso(body.optString("recordedAt")) ?: 0L,
+            speed = body.dbl("speed"),
             mocked = body.optBoolean("mocked"),
+            course = body.dbl("course"),
         )
     }.getOrNull()
 

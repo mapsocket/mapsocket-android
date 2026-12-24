@@ -13,6 +13,7 @@ public data class Coordinate(val latitude: Double, val longitude: Double)
  * @property recordedAtMillis when the fix was taken (Unix epoch milliseconds).
  * @property speed meters per second, when the OS reported one.
  * @property mocked the OS flagged the fix as coming from a mock location provider.
+ * @property course direction of travel in degrees from true north (0–360), when the OS reported a bearing.
  */
 public data class LocationFix(
     val latitude: Double,
@@ -21,6 +22,7 @@ public data class LocationFix(
     val recordedAtMillis: Long,
     val speed: Double? = null,
     val mocked: Boolean = false,
+    val course: Double? = null,
 )
 
 /** Every event type the API sends. [UNKNOWN] keeps the SDK working when the API adds a new one. */

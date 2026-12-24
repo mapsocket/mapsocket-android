@@ -33,8 +33,9 @@ internal object AndroidLocation {
             longitude = location.longitude,
             accuracy = if (location.hasAccuracy()) location.accuracy.toDouble() else null,
             recordedAtMillis = System.currentTimeMillis() - ageMillis,
-            speed = if (location.hasSpeed()) location.speed.toDouble() else null,
+            speed = FixSignals.speed(location.hasSpeed(), location.speed),
             mocked = isMocked(location),
+            course = FixSignals.course(location.hasBearing(), location.bearing),
         )
     }
 
