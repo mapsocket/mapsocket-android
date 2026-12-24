@@ -46,6 +46,9 @@ internal class PlayIntegrityProvider(context: Context) : IntegrityProvider {
                 }
             }
             task.addOnFailureListener(DIRECT) { e -> cont.resumeWithException(map(e)) }
+            task.addOnCanceledListener(DIRECT) {
+                cont.resumeWithException(IntegrityProviderException(PlayIntegrityCodes.OTHER, "Integrity token request canceled"))
+            }
         }
     }
 

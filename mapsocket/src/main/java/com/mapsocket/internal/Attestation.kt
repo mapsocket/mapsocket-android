@@ -169,8 +169,16 @@ internal class Attestor(
     @Volatile
     private var stopped = false
 
-    /** A run is due: not stopped in this process, a user id is set, and the next-run time has come. */
-    fun isDue(): Boolean = !stopped && store.userId != null && clock() >= store.attestationNextAt
+    /**
+     * A run is due: not stopped in this process, a user id is set, and the next-run time has come. A next-run time
+     * further off than any real wait ([MAX_WAIT]) means the device clock was wrong when it was set: due now.
+     */
+    fun isDue(): Boolean {
+        if (stopped || store.userId == null) return false
+        val now = clock()
+        val nextAt = store.attestationNextAt
+        return now >= nextAt || nextAt - now > MAX_WAIT
+    }
 
     /** Starts a run in [scope] when one is due and none is going. Returns at once. */
     fun maybeStart(scope: CoroutineScope): Job? {
@@ -266,10 +274,13 @@ internal class Attestor(
     private fun retryLater(reason: String, retryAfterSeconds: Long?): AttestOutcome =
         AttestOutcome.RetryLater(reason, backOff(reason, retryAfterSeconds))
 
-    /** 1 h after the first failure in a row, then 2, 4, 8, 16, and 24 h from then on; longer if the API asks. */
+    /**
+     * 1 h after the first failure in a row, then 2, 4, 8, 16, and 24 h from then on. A longer `Retry-After` is
+     * honoured up to 24 h.
+     */
     private fun backOff(reason: String, retryAfterSeconds: Long?): Long {
         val failures = store.attestationFailures
-        val wait = max(min(DAY, HOUR shl min(failures, 5)), (retryAfterSeconds ?: 0) * 1000)
+        val wait = min(DAY, max(HOUR shl min(failures, 5), (retryAfterSeconds ?: 0) * 1000))
         val nextAt = clock() + wait
         store.attestationFailures = failures + 1
         store.attestationNextAt = nextAt
@@ -296,6 +307,9 @@ internal class Attestor(
         const val MINUTE = 60_000L
         const val HOUR = 60 * MINUTE
         const val DAY = 24 * HOUR
+
+        /** The longest wait the schedule ever sets: a verdict lasts at most 168 h (the dashboard's maximum). */
+        const val MAX_WAIT = 168 * HOUR
 
         private val iso = Regex("""^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:?\d{2})$""")
 

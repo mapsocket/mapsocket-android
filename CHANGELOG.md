@@ -13,6 +13,9 @@
   `tools:overrideLibrary` for it so apps on minSdk 23 still build; the SDK never calls it below API 24.
 - Track responses: `TrackedUser.fraud` (`UserFraud`: `passed`, `device`, `rawJson`), with `device` the device's last
   attestation (`DeviceAttestation`: `platform`, `verdict` as `AttestationVerdict`, `attestedAt`, `expiresAt`) or null.
+- `TrackedUser` gains a last constructor parameter (`fraud`, with a default) and `MapSocketOptions` two (with
+  defaults). Source-compatible; code compiled against 0.1.x that calls `TrackedUser`'s constructor or either
+  class's `copy()` needs recompiling.
 - Track calls send `timeZone`, the device's IANA time zone (`TimeZone.getDefault().id`). It is left out when empty,
   over 64 characters, or a custom `GMT+hh:mm` id; the API ignores a name it doesn't know.
 - **Tested with fakes only.** Play Integrity is behind an interface; the unit tests use a fake provider and a mock

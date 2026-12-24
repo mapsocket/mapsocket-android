@@ -312,6 +312,20 @@ class AttestorTest {
         assertEquals(2 * hour, store.attestationNextAt - now)
     }
 
+    @Test fun aRetryAfterBeyondADayIsCappedAtADay() = runTest {
+        respond("/v1/fraud/challenge", apiError(429, "rate_limited").setHeader("Retry-After", "604800"))
+        assertTrue(attestor(FakeIntegrity()).run() is AttestOutcome.RetryLater)
+        assertEquals(day, store.attestationNextAt - now)
+    }
+
+    @Test fun aNextRunSetByAWrongClockIsDueAtOnce() {
+        val a = attestor(FakeIntegrity())
+        store.attestationNextAt = NOW + 168 * hour
+        assertFalse("a verdict can last 168 h", a.isDue())
+        store.attestationNextAt = NOW + 400 * day
+        assertTrue("the clock was far ahead when it was set", a.isDue())
+    }
+
     @Test fun rateLimitedIsRetriedByTheClientThenBacksOff() = runTest {
         val retrying = TestApi(server, Dispatchers.IO)
         repeat(4) { respond("/v1/fraud/challenge", apiError(429, "rate_limited")) }
@@ -430,7 +444,9 @@ class AttestorTest {
         try {
             respond("/v1/fraud/challenge", challengeOk())
             respond("/v1/fraud/attest", verdict("passed", null))
-            assertNotNull(a.maybeStart(live))
+            val job = a.maybeStart(live)
+            assertNotNull(job)
+            runBlocking { withTimeout(5_000) { job!!.join() } }
         } finally {
             live.cancel()
         }
@@ -438,7 +454,8 @@ class AttestorTest {
 
     /* ---------------- setup gate and parsing ---------------- */
 
-    @Test fun theProviderIsNeverMadeWhenAttestationIsOffOrTheDeviceIsTooOld() {
+    /** The gate MapSocket builds the Attestor (and so the Play Integrity provider) through. */
+    @Test fun theGateNeverMakesTheProviderWhenOffOrTooOld() {
         var made = 0
         assertNull(AttestationGate.ifAllowed(enabled = false, sdkInt = 35) { made++ })
         assertNull(AttestationGate.ifAllowed(enabled = true, sdkInt = 23) { made++ })
