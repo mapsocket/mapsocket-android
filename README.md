@@ -146,8 +146,8 @@ background, in which case the SDK falls back to background updates at the same r
 - Sends `stopped=true` once the device has stayed within ~75 m for 3 minutes.
 - Sends `foreground` (app state), `mocked` (Android's mock-location flag), `deviceType/OS/Make/Model`, a per-install
   random `deviceId`, and `recordedAt`.
-- Sends `timeZone`, the device's IANA time zone (`TimeZone.getDefault().id`, e.g. `Europe/Lisbon`), on every call.
-  If the API ever refuses the name, that fix is sent again without it and later calls leave it out.
+- Sends `timeZone`, the device's IANA time zone (`TimeZone.getDefault().id`, e.g. `Europe/Lisbon`), on every call
+  (left out only if the id is empty).
 - Sends `speed` (m/s) and `course` (the fix's bearing, degrees 0–360) when the OS reports them (`hasSpeed()` /
   `hasBearing()`); left out otherwise.
 - Sends `emulator` (checks on `Build` fingerprint, model, product and hardware, e.g. `ranchu`, `goldfish`,

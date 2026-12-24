@@ -13,9 +13,8 @@
   `tools:overrideLibrary` for it so apps on minSdk 23 still build; the SDK never calls it below API 24.
 - Track responses: `TrackedUser.fraud` (`UserFraud`: `passed`, `device`, `rawJson`), with `device` the device's last
   attestation (`DeviceAttestation`: `platform`, `verdict` as `AttestationVerdict`, `attestedAt`, `expiresAt`) or null.
-- Track calls send `timeZone`, the device's IANA time zone (`TimeZone.getDefault().id`). If the API refuses it
-  (`400 invalid_input` naming `timeZone`), that fix is sent again without it and later calls in the process leave it
-  out.
+- Track calls send `timeZone`, the device's IANA time zone (`TimeZone.getDefault().id`), left out only if it is
+  empty. The API ignores a name it doesn't know.
 - **Tested with fakes only.** Play Integrity is behind an interface; the unit tests use a fake provider and a mock
   API, and cover the order of calls, every error code's handling, the backoff, that tracking is never blocked, and the
   `timeZone` field. The real `PlayIntegrityProvider` has not been run on a device: before releasing, check it on a real

@@ -265,11 +265,18 @@ class TrackEngineTest {
             engine.process(fix(), foreground = true)
             assertEquals("America/Sao_Paulo", sentBody().getString("timeZone"))
             assertEquals("America/Sao_Paulo", TimeZones.deviceDefault())
-            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("GMT+05:30"))
-            assertEquals("a custom offset isn't an IANA name", null, TimeZones.deviceDefault())
         } finally {
             java.util.TimeZone.setDefault(saved)
         }
+    }
+
+    @Test fun onlyAnEmptyOrOverLongIdIsLeftOut() {
+        assertTrue(TimeZones.isSendable("GMT+05:30"))
+        assertTrue(TimeZones.isSendable("Mars/Olympus_Mons"))
+        assertFalse(TimeZones.isSendable(""))
+        assertFalse(TimeZones.isSendable(" "))
+        assertFalse(TimeZones.isSendable("x".repeat(65)))
+        assertTrue(TimeZones.isSendable("x".repeat(64)))
     }
 
     @Test fun noZoneNoField() = runTest {
@@ -278,44 +285,11 @@ class TrackEngineTest {
         assertFalse(sentBody().has("timeZone"))
     }
 
-    @Test fun aRefusedTimeZoneIsDroppedNotRetried() = runTest {
-        val e = engineIn("Mars/Olympus_Mons")
-        server.enqueue(apiError(400, "invalid_input", "timeZone: unknown time zone"))
-        server.enqueue(json(TRACK_OK))
-        val out = e.process(fix(), foreground = true)
-        assertTrue("the fix still goes through: $out", out is TrackOutcome.Sent)
-        assertEquals("Mars/Olympus_Mons", sentBody().getString("timeZone"))
-        assertFalse("sent once more, without it", sentBody().has("timeZone"))
-        assertTrue(e.timeZoneRejected)
-        // Later calls leave it out from the start: one request each.
-        server.enqueue(json(TRACK_OK))
-        now = NOW + 60_000
-        e.process(fix(lat = 38.72, at = now), foreground = true)
-        assertFalse(sentBody().has("timeZone"))
-        assertEquals(3, server.requestCount)
-    }
-
-    @Test fun anotherValidationErrorKeepsTheTimeZoneAndIsntResent() = runTest {
+    @Test fun aQueuedFixKeepsItsTimeZone() = runTest {
+        offline()
         val e = engineIn("Europe/Lisbon")
-        server.enqueue(apiError(400, "invalid_input", "metadata: too many keys"))
-        val out = e.process(fix(), foreground = true)
-        assertTrue(out is TrackOutcome.Failed)
-        assertEquals(1, server.requestCount)
-        assertFalse(e.timeZoneRejected)
-    }
-
-    @Test fun aQueuedFixWithARefusedTimeZoneIsReplayedWithoutIt() = runTest {
-        queue.add(JSONObject().put("userId", "u1").put("latitude", 1.0).put("longitude", 1.0).put("timeZone", "Mars/Olympus_Mons"))
-        server.enqueue(apiError(400, "invalid_input", "timeZone: unknown time zone"))
-        server.enqueue(json(TRACK_OK))
-        server.enqueue(json(TRACK_OK))
-        val out = engineIn("Mars/Olympus_Mons").process(fix(lat = 3.0), false) as TrackOutcome.Sent
-        assertEquals("the queued fix isn't lost", 1, out.replayed.size)
-        sentBody()
-        assertFalse(sentBody().has("timeZone"))
-        val fresh = sentBody()
-        assertEquals(3.0, fresh.getDouble("latitude"), 0.0)
-        assertFalse(fresh.has("timeZone"))
+        assertTrue(e.process(fix(lat = 1.0), false) is TrackOutcome.Queued)
+        assertEquals("Europe/Lisbon", queue.peek()!!.getString("timeZone"))
     }
 
     @Test fun trackBodyPutsTheTimeZoneOnlyWhenGiven() {
