@@ -27,7 +27,7 @@ internal class TestApi(
 ) {
     val sleeps = mutableListOf<Long>()
     val client = ApiClient(
-        ApiConfig(key, baseUrl = server.url("/").toString(), timeoutMillis = 2_000, userAgent = "mapsocket-android/0.1.0"),
+        ApiConfig(key, baseUrl = server.url("/").toString(), timeoutMillis = 2_000, userAgent = "mapsocket-android/0.1.1"),
         transport = UrlConnectionTransport(),
         retry = retry,
         ioDispatcher = dispatcher,

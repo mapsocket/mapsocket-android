@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — 2026-12-24
 
 - Track calls now send `speed` (m/s) and `course` (bearing, degrees) when the OS reports them, and leave them out
   otherwise. `speed` was already read from the fix but not sent. `LocationFix` gains `course` (a new last parameter

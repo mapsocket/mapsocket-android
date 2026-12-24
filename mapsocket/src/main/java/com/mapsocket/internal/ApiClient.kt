@@ -27,7 +27,7 @@ internal data class ApiConfig(
     val publishableKey: String,
     val baseUrl: String = DEFAULT_BASE_URL,
     val timeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS,
-    val userAgent: String = "mapsocket-android/0.1.0",
+    val userAgent: String = "mapsocket-android/0.1.1",
 )
 
 /**
