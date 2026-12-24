@@ -265,14 +265,20 @@ class TrackEngineTest {
             engine.process(fix(), foreground = true)
             assertEquals("America/Sao_Paulo", sentBody().getString("timeZone"))
             assertEquals("America/Sao_Paulo", TimeZones.deviceDefault())
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("GMT+05:30"))
+            assertEquals("a custom offset isn't an IANA name", null, TimeZones.deviceDefault())
         } finally {
             java.util.TimeZone.setDefault(saved)
         }
     }
 
-    @Test fun onlyAnEmptyOrOverLongIdIsLeftOut() {
-        assertTrue(TimeZones.isSendable("GMT+05:30"))
-        assertTrue(TimeZones.isSendable("Mars/Olympus_Mons"))
+    @Test fun emptyOverLongAndCustomOffsetIdsAreLeftOut() {
+        assertFalse(TimeZones.isSendable("GMT+05:30"))
+        assertFalse(TimeZones.isSendable("GMT-08:00"))
+        assertFalse(TimeZones.isSendable("GMT+5"))
+        assertTrue("an IANA name", TimeZones.isSendable("GMT"))
+        assertTrue("an IANA name", TimeZones.isSendable("Etc/GMT+5"))
+        assertTrue("unknown names are the server's to ignore", TimeZones.isSendable("Mars/Olympus_Mons"))
         assertFalse(TimeZones.isSendable(""))
         assertFalse(TimeZones.isSendable(" "))
         assertFalse(TimeZones.isSendable("x".repeat(65)))

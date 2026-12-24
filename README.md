@@ -4,6 +4,7 @@ Location tracking, geofencing events, place and region context, elevation and tr
 [MapSocket API](https://mapsocket.com/docs/api/).
 
 - Kotlin, coroutines, minSdk 23, compile/target SDK 35
+- Device attestation (Play Integrity) needs Android 7.0 (API 24) or later; on older devices it does nothing
 - Depends only on AndroidX Core, Google Play Services Location, Google Play Integrity (used only when you turn on
   [device attestation](#device-attestation-play-integrity)) and kotlinx-coroutines (HTTP is `HttpURLConnection`, JSON
   is `org.json`)
@@ -146,8 +147,8 @@ background, in which case the SDK falls back to background updates at the same r
 - Sends `stopped=true` once the device has stayed within ~75 m for 3 minutes.
 - Sends `foreground` (app state), `mocked` (Android's mock-location flag), `deviceType/OS/Make/Model`, a per-install
   random `deviceId`, and `recordedAt`.
-- Sends `timeZone`, the device's IANA time zone (`TimeZone.getDefault().id`, e.g. `Europe/Lisbon`), on every call
-  (left out only if the id is empty).
+- Sends `timeZone`, the device's IANA time zone (`TimeZone.getDefault().id`, e.g. `Europe/Lisbon`), on every call.
+  Left out when the id is empty, over 64 characters, or a custom `GMT+hh:mm` offset (not an IANA name).
 - Sends `speed` (m/s) and `course` (the fix's bearing, degrees 0–360) when the OS reports them (`hasSpeed()` /
   `hasBearing()`); left out otherwise.
 - Sends `emulator` (checks on `Build` fingerprint, model, product and hardware, e.g. `ranchu`, `goldfish`,

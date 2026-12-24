@@ -37,12 +37,14 @@ internal object IsoTime {
 /** The device's time zone for the track body's `timeZone`. */
 internal object TimeZones {
     /**
-     * `TimeZone.getDefault().id`, an IANA name on Android. The API ignores a name it doesn't know and refuses only a
-     * value over 64 characters, so only an empty or over-long id is left out.
+     * `TimeZone.getDefault().id`, an IANA name on Android. Left out when empty, over the API's 64-character limit, or a
+     * custom `GMT+hh:mm` / `GMT-hh:mm` id (not an IANA name; the API would ignore it anyway).
      */
     fun deviceDefault(): String? = runCatching { TimeZone.getDefault().id }.getOrNull()?.takeIf(::isSendable)
 
-    fun isSendable(id: String): Boolean = id.isNotBlank() && id.length <= 64
+    private val customOffset = Regex("""^GMT[+-]\d{1,2}(:?\d{2})?$""")
+
+    fun isSendable(id: String): Boolean = id.isNotBlank() && id.length <= 64 && !customOffset.matches(id)
 }
 
 internal object TrackBody {
