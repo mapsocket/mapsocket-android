@@ -11,6 +11,8 @@ import androidx.core.content.ContextCompat
 import com.mapsocket.internal.AndroidLocation
 import com.mapsocket.internal.ApiClient
 import com.mapsocket.internal.ApiConfig
+import com.mapsocket.internal.AttestationGate
+import com.mapsocket.internal.Attestor
 import com.mapsocket.internal.DEFAULT_BASE_URL
 import com.mapsocket.internal.DEFAULT_TIMEOUT_MILLIS
 import com.mapsocket.internal.DeviceInfo
@@ -19,6 +21,7 @@ import com.mapsocket.internal.FileQueueStorage
 import com.mapsocket.internal.KeyValidator
 import com.mapsocket.internal.Logger
 import com.mapsocket.internal.MapSocketForegroundService
+import com.mapsocket.internal.PlayIntegrityProvider
 import com.mapsocket.internal.PrefsStateStore
 import com.mapsocket.internal.RootCheck
 import com.mapsocket.internal.SkipReason
@@ -27,6 +30,7 @@ import com.mapsocket.internal.TrackBody
 import com.mapsocket.internal.TrackEngine
 import com.mapsocket.internal.TrackOutcome
 import com.mapsocket.internal.TrackQueue
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,6 +41,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The MapSocket Android SDK.
@@ -55,14 +60,21 @@ public object MapSocket {
     /** The SDK version, also sent in the `User-Agent`. */
     public const val VERSION: String = BuildConfig.SDK_VERSION
 
-    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** Background work. The handler logs anything that escapes a job instead of letting it crash the app. */
+    internal val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default +
+            CoroutineExceptionHandler { _, e -> Logger.e("Unexpected error in MapSocket background work", e) },
+    )
     private val main = Handler(Looper.getMainLooper())
     private val lock = Any()
+    /** One attestation run at a time, across rebuilds of the SDK in this process. */
+    private val attestationRunning = AtomicBoolean(false)
 
     @Volatile private var appContext: Context? = null
     @Volatile private var store: StateStore? = null
     @Volatile private var api: ApiClient? = null
     @Volatile private var engine: TrackEngine? = null
+    @Volatile private var attestor: Attestor? = null
 
     private val listeners = CopyOnWriteArrayList<MapSocketListener>()
 
@@ -97,6 +109,7 @@ public object MapSocket {
     @JvmOverloads
     public fun initialize(context: Context, publishableKey: String, options: MapSocketOptions = MapSocketOptions()) {
         KeyValidator.requirePublishable(publishableKey)
+        options.cloudProjectNumber?.let { validate(it > 0, "cloudProjectNumber must be a positive Google Cloud project number.") }
         val ctx = context.applicationContext ?: context
         synchronized(lock) {
             val s = stateStore(ctx)
@@ -104,6 +117,13 @@ public object MapSocket {
             s.baseUrl = options.baseUrl
             s.timeoutMillis = options.timeoutMillis
             s.logLevel = options.logLevel.name
+            // A changed setup gets a fresh try instead of waiting out a backoff from the old one.
+            if (s.cloudProjectNumber != options.cloudProjectNumber || (options.attestation && !s.attestationEnabled)) {
+                s.attestationNextAt = 0
+                s.attestationFailures = 0
+            }
+            s.attestationEnabled = options.attestation
+            s.cloudProjectNumber = options.cloudProjectNumber
             build(ctx, s)
         }
         Logger.i("Initialized MapSocket $VERSION")
@@ -126,6 +146,7 @@ public object MapSocket {
         val s = requireStore()
         if (s.userId != userId) s.stationary = null
         s.userId = userId
+        if (userId != null) attestor?.maybeStart(scope)
     }
 
     @JvmStatic
@@ -194,6 +215,7 @@ public object MapSocket {
         } ?: throw MapSocketError(0, MapSocketError.LOCATION_UNAVAILABLE, "The device couldn't get a location.")
         val fix = AndroidLocation.toFix(location)
         val outcome = engine.process(fix, AndroidLocation.isAppInForeground(), force = true)
+        attestor?.maybeStart(scope)
         deliver(ctx, fix, outcome, reportErrors = false)
         return when (outcome) {
             is TrackOutcome.Sent -> outcome.result
@@ -388,6 +410,30 @@ public object MapSocket {
         appContext = ctx
         api = client
         engine = TrackEngine(client, s, queue, device)
+        attestor = attestorFor(ctx, s, client)
+        // Start-up: attest now if due. Off the caller's thread; tracking never waits for it.
+        attestor?.maybeStart(scope)
+    }
+
+    /**
+     * Only with the `attestation` option on, and on API 24+ (the Play Integrity library's minSdk; the SDK's manifest
+     * overrides it so apps can keep minSdk 23). Otherwise the Play Integrity library is never loaded.
+     */
+    private fun attestorFor(ctx: Context, s: StateStore, client: ApiClient): Attestor? {
+        if (!s.attestationEnabled) return null
+        if (Build.VERSION.SDK_INT < AttestationGate.MIN_SDK) {
+            Logger.i("Device attestation needs Android 7.0 (API 24) or later; off on this device.")
+            return null
+        }
+        if (!AttestationGate.libraryPresent()) {
+            Logger.w("Device attestation is on but the Play Integrity library isn't in this app; attestation is off.")
+            return null
+        }
+        return runCatching {
+            AttestationGate.ifAllowed(s.attestationEnabled, Build.VERSION.SDK_INT) {
+                Attestor(client, s, PlayIntegrityProvider(ctx), s.cloudProjectNumber, running = attestationRunning)
+            }
+        }.onFailure { Logger.e("Couldn't set up device attestation", it) }.getOrNull()
     }
 
     /** Rebuilds the SDK from saved settings when the process was started for background work. */
@@ -467,6 +513,7 @@ public object MapSocket {
         val options = TrackingOptions.fromJson(s.trackingOptions) ?: TrackingOptions.RESPONSIVE
         val fix = AndroidLocation.toFix(location)
         val outcome = requireEngine().process(fix, AndroidLocation.isAppInForeground(), options.stopWhenStationary)
+        attestor?.maybeStart(scope)
         deliver(context, fix, outcome, reportErrors = true)
     }
 

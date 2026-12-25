@@ -120,6 +120,51 @@ public data class GeoEvent(
     val rawJson: String,
 )
 
+/** A device integrity verdict from Play Integrity (Android) or App Attest (iOS), as MapSocket's server decided it. */
+public enum class AttestationVerdict(public val value: String) {
+    PASSED("passed"),
+    FAILED("failed"),
+
+    /** Google or Apple couldn't give a verdict this time; also used for a value this SDK version doesn't know. */
+    UNKNOWN("unknown");
+
+    public companion object {
+        @JvmStatic
+        public fun fromValue(value: String?): AttestationVerdict = entries.firstOrNull { it.value == value } ?: UNKNOWN
+    }
+}
+
+/**
+ * The device's last attestation, as the track response's `user.fraud.device` reports it.
+ *
+ * @property platform `android` or `ios`.
+ * @property attestedAt ISO-8601, when the verdict was made.
+ * @property expiresAt ISO-8601, when the verdict stops counting; null when it doesn't expire or isn't known.
+ */
+public data class DeviceAttestation(
+    val platform: String,
+    val verdict: AttestationVerdict,
+    val attestedAt: String?,
+    val expiresAt: String?,
+)
+
+/**
+ * The fraud check on the user's last fix (`user.fraud`).
+ *
+ * The SDK calls the API with a publishable key, and a track response to a publishable key has only `passed` and
+ * `device` in `user.fraud`: the score, level, signals, reasons, block and bypass state and network facts go to
+ * secret-key calls, webhooks and `GET /v1/fraud/users/{userId}` on your server. Whatever the API does send is in
+ * [rawJson]; missing fields are null, never an error.
+ *
+ * @property passed whether the fix passed the project's fraud checks.
+ * @property device the device's attestation, or null when the device hasn't attested.
+ */
+public data class UserFraud(
+    val passed: Boolean?,
+    val device: DeviceAttestation?,
+    val rawJson: String,
+)
+
 /** The user (device) as MapSocket stores it after a track call. */
 public data class TrackedUser(
     val userId: String,
@@ -134,8 +179,16 @@ public data class TrackedUser(
     val country: RegionRef?,
     val state: RegionRef?,
     val metadata: Map<String, Any?>,
+    /** ISO-8601. When MapSocket last received a fix for this user, by the server's clock (not the fix's `recordedAt`). */
     val lastSeenAt: String?,
     val updatedAt: String?,
+    /** The fraud check on the last fix, when the API sends one. */
+    val fraud: UserFraud? = null,
+    /**
+     * ISO-8601. The stored location's own time: the `recordedAt` the fix was sent with (taken as now if it was more
+     * than 5 minutes ahead). Null from servers that don't send it.
+     */
+    val recordedAt: String? = null,
 )
 
 /**

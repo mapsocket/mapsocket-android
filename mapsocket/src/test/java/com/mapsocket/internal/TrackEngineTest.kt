@@ -241,4 +241,66 @@ class TrackEngineTest {
         assertEquals(null, error)
         assertTrue(queue.isEmpty())
     }
+    /* ---------------- time zone ---------------- */
+
+    private fun engineIn(zone: String?, retry: RetryPolicy = RetryPolicy()) = TrackEngine(
+        TestApi(server, Dispatchers.IO, retry = retry).client, store, queue, device, clock = { now }, timeZone = { zone },
+    )
+
+    @Test fun everyTrackCallSendsTheTimeZone() = runTest {
+        val e = engineIn("Asia/Karachi")
+        repeat(2) { server.enqueue(json(TRACK_OK)) }
+        e.process(fix(), foreground = true)
+        assertEquals("Asia/Karachi", sentBody().getString("timeZone"))
+        now = NOW + 60_000
+        e.process(fix(lat = 38.72, at = now), foreground = false)
+        assertEquals("Asia/Karachi", sentBody().getString("timeZone"))
+    }
+
+    @Test fun theDefaultIsTheDevicesZone() = runTest {
+        val saved = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/Sao_Paulo"))
+            server.enqueue(json(TRACK_OK))
+            engine.process(fix(), foreground = true)
+            assertEquals("America/Sao_Paulo", sentBody().getString("timeZone"))
+            assertEquals("America/Sao_Paulo", TimeZones.deviceDefault())
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("GMT+05:30"))
+            assertEquals("a custom offset isn't an IANA name", null, TimeZones.deviceDefault())
+        } finally {
+            java.util.TimeZone.setDefault(saved)
+        }
+    }
+
+    @Test fun emptyOverLongAndCustomOffsetIdsAreLeftOut() {
+        assertFalse(TimeZones.isSendable("GMT+05:30"))
+        assertFalse(TimeZones.isSendable("GMT-08:00"))
+        assertFalse(TimeZones.isSendable("GMT+5"))
+        assertTrue("an IANA name", TimeZones.isSendable("GMT"))
+        assertTrue("an IANA name", TimeZones.isSendable("Etc/GMT+5"))
+        assertTrue("unknown names are the server's to ignore", TimeZones.isSendable("Mars/Olympus_Mons"))
+        assertFalse(TimeZones.isSendable(""))
+        assertFalse(TimeZones.isSendable(" "))
+        assertFalse(TimeZones.isSendable("x".repeat(65)))
+        assertTrue(TimeZones.isSendable("x".repeat(64)))
+    }
+
+    @Test fun noZoneNoField() = runTest {
+        server.enqueue(json(TRACK_OK))
+        engineIn(null).process(fix(), foreground = true)
+        assertFalse(sentBody().has("timeZone"))
+    }
+
+    @Test fun aQueuedFixKeepsItsTimeZone() = runTest {
+        offline()
+        val e = engineIn("Europe/Lisbon")
+        assertTrue(e.process(fix(lat = 1.0), false) is TrackOutcome.Queued)
+        assertEquals("Europe/Lisbon", queue.peek()!!.getString("timeZone"))
+    }
+
+    @Test fun trackBodyPutsTheTimeZoneOnlyWhenGiven() {
+        val with = TrackBody.build("u", fix(), false, true, "d", device, null, null, timeZone = "Asia/Tokyo")
+        assertEquals("Asia/Tokyo", with.getString("timeZone"))
+        assertFalse(TrackBody.build("u", fix(), false, true, "d", device, null, null).has("timeZone"))
+    }
 }

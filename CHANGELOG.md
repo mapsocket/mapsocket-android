@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+- **Device attestation (Play Integrity), opt-in.** New `MapSocketOptions(attestation = true)` and an optional
+  `cloudProjectNumber` (for apps distributed only outside Google Play). When on, the SDK gets a challenge from
+  `POST /v1/fraud/challenge`, a Play Integrity classic token for its nonce, and sends it to `POST /v1/fraud/attest`:
+  at start-up, again shortly before the verdict expires (10% of its lifetime, at least 10 minutes, early; the lifetime
+  is measured on the server's clock), and with backoff (1 h doubling to 24 h) after an `unknown` verdict or a
+  temporary error. Play Integrity's error codes are mapped to retry later, skip for 24 h, or stop and log. It runs off
+  the main thread and track calls never wait for it. Needs a paid plan, the setup in the README, and Android 7.0+; it
+  does nothing on older devices. Adds no permissions. Apps that leave it off never call Play Integrity.
+- New dependency `com.google.android.play:integrity:1.7.0` (minSdk 24). The SDK's manifest sets
+  `tools:overrideLibrary` for it so apps on minSdk 23 still build; the SDK never calls it below API 24.
+- Track responses: `TrackedUser.fraud` (`UserFraud`: `passed`, `device`, `rawJson`), with `device` the device's last
+  attestation (`DeviceAttestation`: `platform`, `verdict` as `AttestationVerdict`, `attestedAt`, `expiresAt`) or null.
+- With the SDK's publishable key, `user.fraud` now holds only `passed` and `device` (the server leaves out the score,
+  signals, reasons, block state and network). `UserFraud` already parsed that (missing fields are null); its doc no
+  longer promises the rest in `rawJson`.
+- `TrackedUser.recordedAt` (ISO-8601, null when not sent): the stored location's own time.
+  `lastSeenAt` is documented as the server's clock when the fix arrived.
+- Attestation: a `429 rate_limited` from `POST /v1/fraud/challenge` or `/attest` is no longer retried by the HTTP
+  client (3 retries within a few seconds, against limits counted per minute: 10 per device, 60 per client address);
+  it goes straight to the attestor's backoff (1 h doubling to 24 h, or a longer `Retry-After`). Other calls still
+  retry a 429.
+- `TrackedUser` gains two last constructor parameters (`fraud`, `recordedAt`, with defaults) and `MapSocketOptions`
+  two (with defaults). Source-compatible; code compiled against 0.1.x that calls `TrackedUser`'s constructor or either
+  class's `copy()` needs recompiling.
+- Track calls send `timeZone`, the device's IANA time zone (`TimeZone.getDefault().id`). It is left out when empty,
+  over 64 characters, or a custom `GMT+hh:mm` id; the API ignores a name it doesn't know.
+- **Tested with fakes only.** Play Integrity is behind an interface; the unit tests use a fake provider and a mock
+  API, and cover the order of calls, every error code's handling, the backoff, that tracking is never blocked, and the
+  `timeZone` field. The real `PlayIntegrityProvider` has not been run on a device: before releasing, check it on a real
+  device with an app installed from Google Play against a project with
+  attestation set up, and once with `cloudProjectNumber` for an app installed from outside Play.
+
 ## 0.1.1 — 2026-12-24
 
 - Track calls now send `speed` (m/s) and `course` (bearing, degrees) when the OS reports them, and leave them out
