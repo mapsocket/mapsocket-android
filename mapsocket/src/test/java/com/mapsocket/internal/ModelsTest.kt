@@ -73,4 +73,22 @@ class ModelsTest {
         assertEquals(AttestationVerdict.UNKNOWN, odd.user!!.fraud!!.device!!.verdict)
         assertNull(odd.user!!.fraud!!.device!!.expiresAt)
     }
+
+    /** A track response to a publishable key: `user.fraud` is only `{ passed, device }`, and the user has `recordedAt`. */
+    @Test fun thePublishableKeyFraudObjectIsParsed() {
+        val r = TrackResult.fromJson(
+            """{"user":{"userId":"u","recordedAt":"2026-12-25T09:59:58.000Z","lastSeenAt":"2026-12-25T10:00:00.000Z","fraud":{"passed":false,"device":null}},"events":[{"id":"e","type":"user.failed_fraud_check","userId":"u","createdAt":"x"}],"geofences":[]}""",
+        )
+        val user = r.user!!
+        assertEquals(false, user.fraud!!.passed)
+        assertNull(user.fraud!!.device)
+        assertEquals("2026-12-25T09:59:58.000Z", user.recordedAt)
+        assertEquals("2026-12-25T10:00:00.000Z", user.lastSeenAt)
+        assertEquals(1, r.events.size)
+        val passedOnly = TrackResult.fromJson("""{"user":{"userId":"u","fraud":{"passed":true}}}""").user!!
+        assertEquals(true, passedOnly.fraud!!.passed)
+        assertNull(passedOnly.fraud!!.device)
+        assertNull(passedOnly.recordedAt)
+        assertNull(TrackResult.fromJson("""{"user":{"userId":"u","fraud":{}}}""").user!!.fraud!!.passed)
+    }
 }

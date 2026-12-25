@@ -186,6 +186,7 @@ internal object JsonModels {
             lastSeenAt = it.str("lastSeenAt"),
             updatedAt = it.str("updatedAt"),
             fraud = userFraud(it.obj("fraud")),
+            recordedAt = it.str("recordedAt"),
         )
     }
 

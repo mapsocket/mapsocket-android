@@ -14,8 +14,17 @@
   `tools:overrideLibrary` for it so apps on minSdk 23 still build; the SDK never calls it below API 24.
 - Track responses: `TrackedUser.fraud` (`UserFraud`: `passed`, `device`, `rawJson`), with `device` the device's last
   attestation (`DeviceAttestation`: `platform`, `verdict` as `AttestationVerdict`, `attestedAt`, `expiresAt`) or null.
-- `TrackedUser` gains a last constructor parameter (`fraud`, with a default) and `MapSocketOptions` two (with
-  defaults). Source-compatible; code compiled against 0.1.x that calls `TrackedUser`'s constructor or either
+- With the SDK's publishable key, `user.fraud` now holds only `passed` and `device` (the server leaves out the score,
+  signals, reasons, block state and network). `UserFraud` already parsed that (missing fields are null); its doc no
+  longer promises the rest in `rawJson`.
+- `TrackedUser.recordedAt` (ISO-8601, null when not sent): the stored location's own time.
+  `lastSeenAt` is documented as the server's clock when the fix arrived.
+- Attestation: a `429 rate_limited` from `POST /v1/fraud/challenge` or `/attest` is no longer retried by the HTTP
+  client (3 retries within a few seconds, against limits counted per minute: 10 per device, 60 per client address);
+  it goes straight to the attestor's backoff (1 h doubling to 24 h, or a longer `Retry-After`). Other calls still
+  retry a 429.
+- `TrackedUser` gains two last constructor parameters (`fraud`, `recordedAt`, with defaults) and `MapSocketOptions`
+  two (with defaults). Source-compatible; code compiled against 0.1.x that calls `TrackedUser`'s constructor or either
   class's `copy()` needs recompiling.
 - Track calls send `timeZone`, the device's IANA time zone (`TimeZone.getDefault().id`). It is left out when empty,
   over 64 characters, or a custom `GMT+hh:mm` id; the API ignores a name it doesn't know.

@@ -159,7 +159,7 @@ background, in which case the SDK falls back to background updates at the same r
 - If a call fails because of the network, a rate limit or a server error, the fix is queued (up to 50, oldest
   dropped) and replayed in order, with its original `recordedAt`, before the next one.
 - API calls retry up to 3 times with exponential backoff (honouring `Retry-After`) on 429 `rate_limited`,
-  502/503/504 and network errors; never on other 4xx.
+  502/503/504 and network errors; never on other 4xx. The attestation calls don't retry a 429 (see below).
 
 ### Device attestation (Play Integrity)
 
@@ -186,11 +186,17 @@ succeeds, fails or never finishes):
 3. `POST /v1/fraud/attest` with the token. MapSocket decodes it with your service account and answers `passed`,
    `failed` or `unknown`.
 
+The verdict comes back on track responses as `TrackedUser.fraud.device`. With the SDK's publishable key,
+`user.fraud` holds only `passed` and `device`; the score, signals and block state are for your server (secret key,
+webhooks, `GET /v1/fraud/users/{userId}`).
+
 It runs when the app starts (once a user id is set) and again shortly before the verdict expires (the dashboard's
 "Reuse a verdict for", 24 hours by default; renewed 10% of that, at least 10 minutes, early, so fixes around the
 expiry still have a fresh verdict), not on every launch: when it is next due is saved on the device. After an
 `unknown` verdict or a temporary error (network, Google's servers, `TOO_MANY_REQUESTS`) it tries again after 1 hour,
-then 2, 4, 8, 16, and every 24 hours. If Play Integrity can't run on the device (`PLAY_STORE_NOT_FOUND`, outdated Play
+then 2, 4, 8, 16, and every 24 hours. A `429 rate_limited` from `POST /v1/fraud/challenge` or `/attest` (the server
+allows 10 challenges a minute per device and 60 per client address) is such a temporary error: no quick retries, no
+verdict recorded, the next try on that backoff. If Play Integrity can't run on the device (`PLAY_STORE_NOT_FOUND`, outdated Play
 Store or Play services, `API_NOT_AVAILABLE`…), or the project's plan or settings don't allow it yet, it waits 24 hours.
 A setup mistake only you can fix (`CLOUD_PROJECT_NUMBER_IS_INVALID`, a rejected key) is logged as an error and not
 tried again until the app restarts at least 24 hours later. It never asks for any permission.

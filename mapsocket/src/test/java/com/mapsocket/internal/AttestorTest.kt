@@ -405,12 +405,29 @@ class AttestorTest {
         assertTrue(attestor(FakeIntegrity()).isDue())
     }
 
-    @Test fun rateLimitedIsRetriedByTheClientThenBacksOff() = runTest {
+    @Test fun rateLimitedIsNotRetriedByTheClientAndBacksOff() = runTest {
+        // A client that retries other calls: the per-minute challenge limits (10 per device, 60 per client address)
+        // don't clear in a few seconds, so a 429 goes straight to the attestor's backoff, not a burst of retries.
         val retrying = TestApi(server, Dispatchers.IO)
         repeat(4) { respond("/v1/fraud/challenge", apiError(429, "rate_limited")) }
-        val out = attestor(FakeIntegrity(), client = retrying.client).run()
+        val fake = FakeIntegrity()
+        val out = attestor(fake, client = retrying.client).run()
         assertTrue(out is AttestOutcome.RetryLater)
-        assertEquals("3 retries, then backoff", 4, server.requestCount)
+        assertEquals("one request, then backoff", 1, server.requestCount)
+        assertTrue(retrying.sleeps.isEmpty())
+        assertTrue("no token request", fake.calls.isEmpty())
+        assertEquals(hour, store.attestationNextAt - now)
+        assertFalse("not due again within the hour", attestor(fake, client = retrying.client).isDue())
+    }
+
+    @Test fun rateLimitedAttestIsNotRetriedByTheClientAndBacksOff() = runTest {
+        val retrying = TestApi(server, Dispatchers.IO)
+        respond("/v1/fraud/challenge", challengeOk())
+        repeat(4) { respond("/v1/fraud/attest", apiError(429, "rate_limited")) }
+        val out = attestor(FakeIntegrity(), client = retrying.client).run()
+        assertTrue("a 429 isn't a verdict: $out", out is AttestOutcome.RetryLater)
+        assertEquals("challenge + one attest", 2, server.requestCount)
+        assertTrue(retrying.sleeps.isEmpty())
         assertEquals(hour, store.attestationNextAt - now)
     }
 

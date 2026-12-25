@@ -149,8 +149,12 @@ public data class DeviceAttestation(
 )
 
 /**
- * The fraud check on the user's last fix (`user.fraud`). Every field the API returns (score, signals, reasons…) is in
- * [rawJson].
+ * The fraud check on the user's last fix (`user.fraud`).
+ *
+ * The SDK calls the API with a publishable key, and a track response to a publishable key has only `passed` and
+ * `device` in `user.fraud`: the score, level, signals, reasons, block and bypass state and network facts go to
+ * secret-key calls, webhooks and `GET /v1/fraud/users/{userId}` on your server. Whatever the API does send is in
+ * [rawJson]; missing fields are null, never an error.
  *
  * @property passed whether the fix passed the project's fraud checks.
  * @property device the device's attestation, or null when the device hasn't attested.
@@ -175,10 +179,16 @@ public data class TrackedUser(
     val country: RegionRef?,
     val state: RegionRef?,
     val metadata: Map<String, Any?>,
+    /** ISO-8601. When MapSocket last received a fix for this user, by the server's clock (not the fix's `recordedAt`). */
     val lastSeenAt: String?,
     val updatedAt: String?,
     /** The fraud check on the last fix, when the API sends one. */
     val fraud: UserFraud? = null,
+    /**
+     * ISO-8601. The stored location's own time: the `recordedAt` the fix was sent with (taken as now if it was more
+     * than 5 minutes ahead). Null from servers that don't send it.
+     */
+    val recordedAt: String? = null,
 )
 
 /**
