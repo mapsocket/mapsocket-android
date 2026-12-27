@@ -306,9 +306,97 @@ public object MapSocket {
         units: ElevationUnits = ElevationUnits.METERS,
     ): ElevationResult = requireApi().elevation(points, units)
 
+    /**
+     * The elevation profile along a line: evenly spaced samples, the line's length, the lowest and highest point, and
+     * the total ascent and descent. `POST /v1/elevation/profile`; one API call, whatever the line's length.
+     *
+     * @param line 2–1,000 points, in order.
+     * @param samples how many samples (2–100, the first at the start and the last at the end). Give at most one of
+     *   [samples] and [spacing]; with neither, the API takes 100 samples.
+     * @param spacing meters between samples (at least 1), plus one at the end; more than 100 samples that way is a 400
+     *   that names the smallest spacing that fits.
+     * @param units for the elevations and totals; distances and [ElevationProfile.length] are always meters.
+     * @throws MapSocketError [MapSocketError.INVALID_REQUEST] for a line of the wrong size, both [samples] and
+     *   [spacing], or values out of range, before anything is sent.
+     */
+    @JvmStatic
+    public suspend fun getElevationProfile(
+        line: List<Coordinate>,
+        samples: Int? = null,
+        spacing: Double? = null,
+        units: ElevationUnits = ElevationUnits.METERS,
+    ): ElevationProfile = requireApi().elevationProfile(line, null, null, samples, spacing, units)
+
+    /**
+     * [getElevationProfile] for a line as an encoded polyline (Google's encoding), such as a routing engine returns.
+     *
+     * @param polyline 2–1,000 points, at most 20,000 characters.
+     * @param precision the decimal places it was encoded with: 5 (the API's default) or 6.
+     */
+    @JvmStatic
+    public suspend fun getElevationProfile(
+        polyline: String,
+        precision: Int? = null,
+        samples: Int? = null,
+        spacing: Double? = null,
+        units: ElevationUnits = ElevationUnits.METERS,
+    ): ElevationProfile = requireApi().elevationProfile(null, polyline, precision, samples, spacing, units)
+
+    /* ---------------- geofences ---------------- */
+
+    /**
+     * The project's geofences near a point, nearest first, each with its [Geofence.distance] (meters to its edge, 0
+     * inside). `GET /v1/search/geofences`.
+     *
+     * @param radius meters, 1–50,000 (default 1,000).
+     * @param tags only geofences with one of these tags.
+     * @param limit 1–100 (default 50).
+     */
+    @JvmStatic
+    public suspend fun searchGeofences(
+        latitude: Double,
+        longitude: Double,
+        radius: Double? = null,
+        tags: List<String>? = null,
+        limit: Int? = null,
+    ): List<Geofence> = requireApi().searchGeofences(latitude, longitude, radius, tags, limit)
+
+    /**
+     * Which of the project's enabled geofences each point is inside, without tracking anyone or firing events.
+     * `POST /v1/geofences/check`; one API call for up to 1,000 points. Results come in the order of [points].
+     *
+     * @param tag only geofences with this tag.
+     * @throws MapSocketError [MapSocketError.INVALID_REQUEST] for no points, more than 1,000, or a coordinate off
+     *   the globe, before anything is sent.
+     */
+    @JvmStatic
+    public suspend fun checkPoints(points: List<CheckPoint>, tag: String? = null): List<PointCheckResult> =
+        requireApi().checkPoints(points, tag)
+
+    /**
+     * Whether a point is inside one geofence, and how far it is from its edge, without tracking anyone or firing
+     * events. `GET /v1/geofences/{tag}/{externalId}/check`. It checks a disabled geofence too.
+     *
+     * @throws MapSocketError 404 `not_found` when the project has no such geofence.
+     */
+    @JvmStatic
+    public suspend fun checkGeofence(
+        tag: String,
+        externalId: String,
+        latitude: Double,
+        longitude: Double,
+    ): GeofenceCheckResult = requireApi().checkGeofence(tag, externalId, latitude, longitude)
+
     /* ---------------- trips ---------------- */
 
-    /** Starts a trip for the current user. `POST /v1/trips`. The trip becomes the active one. */
+    /**
+     * Starts a single-destination trip for the current user. `POST /v1/trips`. The trip becomes the active one.
+     *
+     * Trips with stops, and trips linked to your project and task ids, need a secret key: start those from your
+     * server. The app sees their stops and ids in [Trip] (from [updateTrip] and in [TrackedUser.trip]). Starting
+     * again, from the app, a trip that has stops or is linked to a task (same `externalId`) is a 403
+     * `secret_key_required`.
+     */
     @JvmStatic
     public suspend fun startTrip(options: TripOptions): TripResult {
         val s = requireStore()
@@ -323,6 +411,10 @@ public object MapSocket {
     /**
      * Updates a trip. `PATCH /v1/trips/{id}`; [tripId] is the trip's id or your externalId, defaulting to the active
      * trip.
+     *
+     * For a trip with stops, setting [TripStatus.ARRIVED] from the app is a 403 `secret_key_required` (it would skip
+     * the stops not yet reached), and changing its destination is a 400 (the destination is its last stop). The
+     * stops are reached as the user tracks; completing or canceling works as usual.
      */
     @JvmStatic
     @JvmOverloads
