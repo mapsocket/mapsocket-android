@@ -189,6 +189,32 @@ class GeofenceReceiver : MapSocketReceiver() {
 val here = MapSocket.getContext(38.7102, -9.1404)          // geofences, place, country, state
 val cafes = MapSocket.searchPlaces(38.7102, -9.1404, radius = 500.0, categories = listOf("cafe"))
 val heights = MapSocket.getElevation(listOf(Coordinate(38.7102, -9.1404)), ElevationUnits.METERS)
+
+// Elevation along a line (2–1,000 points, or an encoded polyline): samples, length, min/max, ascent and descent.
+val climb = MapSocket.getElevationProfile(
+    listOf(Coordinate(38.7102, -9.1404), Coordinate(38.7139, -9.1334)),
+    samples = 50,                                          // or spacing = 25.0 (meters); default 100 samples
+)
+val fromRoute = MapSocket.getElevationProfile(polyline = encodedPolyline, precision = 6)
+```
+
+### Geofence search and checks
+
+None of these track anyone or fire events.
+
+```kotlin
+// The project's geofences near a point, nearest first, with distance (meters to the edge, 0 inside).
+val nearby = MapSocket.searchGeofences(38.7102, -9.1404, radius = 2_000.0, tags = listOf("store"))
+
+// Which enabled geofences each point is inside: up to 1,000 points in one call, results in input order.
+val results = MapSocket.checkPoints(
+    listOf(CheckPoint(38.7102, -9.1404, id = "stop-1"), CheckPoint(38.7223, -9.1393, id = "stop-2")),
+    tag = "zone",
+)
+
+// One geofence: inside or not, and meters to its edge. A 404 MapSocketError if the project has no such geofence.
+val check = MapSocket.checkGeofence("store", "lisbon-chiado", 38.7102, -9.1404)
+if (!check.inside) Log.i("App", "${check.distance} m from the store")
 ```
 
 ### Trips
@@ -206,6 +232,27 @@ MapSocket.startTracking(TrackingOptions.CONTINUOUS)
 // …
 MapSocket.completeTrip()   // or cancelTrip(); both default to the trip started above
 MapSocket.stopTracking()
+```
+
+The app starts single-destination trips. **Trips with stops** and trips **linked to your project and task ids**
+(`externalProjectId`, `externalTaskId`) need a secret key, so your server starts them; the SDK has no inputs for them.
+The app still sees them: `Trip.stops` (each `TripStop` with its `index`, `status`, `location`, geofence or `radius`,
+times and the current stop's ETA), `Trip.currentStopIndex`, `Trip.externalProjectId` and `Trip.externalTaskId`, in
+`updateTrip` results and in every track response as `TrackedUser.trip`. Stops are reached as the user tracks, with
+`GeoEventType.APPROACHING_TRIP_STOP` and `ARRIVED_AT_TRIP_STOP` events; `event.tripStop` has the `stopIndex`,
+`stopCount` and the `stop`. From the app, restarting such a trip or setting a trip with stops `ARRIVED` is a 403 `secret_key_required`;
+completing and canceling work as usual. A publishable key never sees a stop's `metadata`.
+
+```kotlin
+MapSocket.addListener(object : MapSocketListener {
+    override fun onEvents(events: List<GeoEvent>, user: TrackedUser?) {
+        val arrived = events.firstOrNull { it.type == GeoEventType.ARRIVED_AT_TRIP_STOP }?.tripStop ?: return
+        Log.i("App", "Stop ${arrived.stop.index + 1} of ${arrived.stopCount} (${arrived.stop.externalId})")
+        val trip = user?.trip ?: return
+        val next = trip.currentStopIndex?.let { trip.stops.getOrNull(it) }
+        Log.i("App", if (next == null) "Last stop reached" else "Next stop: ${next.externalId}")
+    }
+})
 ```
 
 ### Errors

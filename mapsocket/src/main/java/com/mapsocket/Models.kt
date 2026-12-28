@@ -43,7 +43,16 @@ public enum class GeoEventType(public val value: String) {
     APPROACHING_TRIP_DESTINATION("user.approaching_trip_destination"),
     ARRIVED_AT_TRIP_DESTINATION("user.arrived_at_trip_destination"),
     ARRIVED_AT_WRONG_TRIP_DESTINATION("user.arrived_at_wrong_trip_destination"),
+
+    /** Trips with stops: the current stop's ETA reached the approaching threshold. The stop is in the event's JSON. */
+    APPROACHING_TRIP_STOP("user.approaching_trip_stop"),
+
+    /** Trips with stops: the user reached the current stop. For the last stop it comes with [ARRIVED_AT_TRIP_DESTINATION]. */
+    ARRIVED_AT_TRIP_STOP("user.arrived_at_trip_stop"),
     STOPPED_TRIP("user.stopped_trip"),
+
+    /** The fix failed the project's fraud checks. */
+    FAILED_FRAUD_CHECK("user.failed_fraud_check"),
     UNKNOWN("unknown");
 
     public companion object {
@@ -53,16 +62,30 @@ public enum class GeoEventType(public val value: String) {
     }
 }
 
-/** The short form of a geofence that events and users carry. */
+/**
+ * The short form of a geofence that events, users and geofence checks carry.
+ *
+ * @property externalProjectId your project id for the geofence's task, when it has one (set from your server).
+ * @property externalTaskId your task id, when the geofence has one.
+ */
 public data class GeofenceRef(
     val id: String,
     val tag: String,
     val externalId: String,
     val description: String,
     val metadata: Map<String, Any?> = emptyMap(),
+    val externalProjectId: String? = null,
+    val externalTaskId: String? = null,
 )
 
-/** A geofence. The GeoJSON geometry and every other field are in [rawJson]. */
+/**
+ * A geofence. The GeoJSON geometry and every other field are in [rawJson].
+ *
+ * @property distance meters from the search point to the geofence's edge (0 inside); only in [MapSocket.searchGeofences]
+ *   results.
+ * @property externalProjectId your project id for the geofence's task, when it has one.
+ * @property externalTaskId your task id, when the geofence has one.
+ */
 public data class Geofence(
     val id: String,
     val type: String,
@@ -77,6 +100,9 @@ public data class Geofence(
     val stopDetection: Boolean?,
     val currentlyOperating: Boolean?,
     val rawJson: String,
+    val distance: Double? = null,
+    val externalProjectId: String? = null,
+    val externalTaskId: String? = null,
 )
 
 /** The short form of a place. */
@@ -118,6 +144,29 @@ public data class GeoEvent(
     val createdAt: String,
     val actualCreatedAt: String?,
     val rawJson: String,
+    /**
+     * Extra facts for some event types, as plain Kotlin values (maps, lists, strings, numbers, booleans); null for
+     * the others. Trip stop events carry `stopIndex`, `stopCount` and `stop` (read them typed with [tripStop]).
+     */
+    val data: Map<String, Any?>? = null,
+) {
+    /**
+     * The `data` of [GeoEventType.APPROACHING_TRIP_STOP] and [GeoEventType.ARRIVED_AT_TRIP_STOP], and of the
+     * [GeoEventType.UPDATED_TRIP] a skipped stop sends; null for other events.
+     */
+    val tripStop: TripStopEventData? by lazy { JsonModels.tripStopEventData(data) }
+}
+
+/**
+ * Which stop a trip stop event is about ([GeoEvent.tripStop]).
+ *
+ * @property stopIndex the stop's index, from 0.
+ * @property stopCount how many stops the trip has.
+ */
+public data class TripStopEventData(
+    val stopIndex: Int?,
+    val stopCount: Int?,
+    val stop: TripStop,
 )
 
 /** The user (device) as MapSocket stores it after a track call. */
@@ -136,6 +185,8 @@ public data class TrackedUser(
     val metadata: Map<String, Any?>,
     val lastSeenAt: String?,
     val updatedAt: String?,
+    /** The user's active trip, when they have one; null from servers that don't send it. */
+    val trip: Trip? = null,
 )
 
 /**
@@ -197,6 +248,70 @@ public data class ElevationPoint(val latitude: Double, val longitude: Double, va
 /** `GET /v1/elevation`. */
 public data class ElevationResult(val units: ElevationUnits, val elevations: List<ElevationPoint>)
 
+/**
+ * One sample of an elevation profile.
+ *
+ * @property distance meters along the line from its start.
+ * @property elevation in the profile's units; null where there is no data.
+ */
+public data class ElevationProfilePoint(
+    val latitude: Double,
+    val longitude: Double,
+    val distance: Double,
+    val elevation: Double?,
+)
+
+/**
+ * `POST /v1/elevation/profile`: elevations at evenly spaced points along a line, and the totals.
+ *
+ * @property length the line's length in meters (always meters, whatever [units]).
+ * @property minElevation the lowest sample with data, in [units]; null when no sample has data. Likewise
+ *   [maxElevation], [ascent] and [descent].
+ * @property ascent total climb in [units]: rises of 2 m or more between counted samples, added up.
+ * @property descent total descent, counted the same way.
+ */
+public data class ElevationProfile(
+    val units: ElevationUnits,
+    val length: Double,
+    val minElevation: Double?,
+    val maxElevation: Double?,
+    val ascent: Double?,
+    val descent: Double?,
+    val elevations: List<ElevationProfilePoint>,
+)
+
+/** A point for [MapSocket.checkPoints]. [id] is yours, echoed back in the result. */
+public data class CheckPoint @JvmOverloads constructor(
+    val latitude: Double,
+    val longitude: Double,
+    val id: String? = null,
+)
+
+/**
+ * One point's answer from [MapSocket.checkPoints]: the enabled geofences it is inside, in tag and externalId order.
+ * The geofences come in their short form, with no metadata.
+ */
+public data class PointCheckResult(
+    val id: String?,
+    val latitude: Double,
+    val longitude: Double,
+    val inside: Boolean,
+    val geofences: List<GeofenceRef>,
+)
+
+/**
+ * The answer from [MapSocket.checkGeofence].
+ *
+ * @property distance meters from the point to the geofence's edge; 0 inside.
+ * @property geofence the geofence in its short form (id, tag, externalId, description and, when it has a task,
+ *   externalProjectId and externalTaskId); no metadata.
+ */
+public data class GeofenceCheckResult(
+    val inside: Boolean,
+    val distance: Double?,
+    val geofence: GeofenceRef?,
+)
+
 /** How a trip is travelled. */
 public enum class TripMode(public val value: String) {
     FOOT("foot"), BIKE("bike"), CAR("car"), TRUCK("truck"), MOTORBIKE("motorbike");
@@ -218,8 +333,52 @@ public enum class TripStatus(public val value: String) {
     }
 }
 
+/** A trip stop's status. */
+public enum class TripStopStatus(public val value: String) {
+    PENDING("pending"), APPROACHING("approaching"), ARRIVED("arrived"), SKIPPED("skipped");
+
+    public companion object {
+        /** The status for an API string; null for one this SDK version doesn't know. */
+        @JvmStatic
+        public fun fromValue(value: String?): TripStopStatus? = entries.firstOrNull { it.value == value }
+    }
+}
+
+/**
+ * One of a trip's stops. Trips with stops are planned by your server with its secret key; the app sees them in
+ * [Trip.stops]. A publishable key's responses leave out the stop's `metadata`.
+ *
+ * @property index the stop's place in the trip, from 0.
+ * @property externalId your id for the stop, or null.
+ * @property geofenceTag together with [geofenceExternalId], the geofence the stop is; null for a point stop.
+ * @property location where the stop is: the point given, a circle geofence's center, or a point on another geofence.
+ * @property radius point stops: meters from [location] that count as there; null for geofence stops.
+ * @property status null for a status this SDK version doesn't know (see [rawJson]).
+ * @property etaDuration the current stop only: minutes from the user's last location.
+ * @property etaDistance the current stop only: meters from the user's last location.
+ */
+public data class TripStop(
+    val index: Int,
+    val externalId: String?,
+    val geofenceTag: String?,
+    val geofenceExternalId: String?,
+    val location: Coordinate?,
+    val radius: Double?,
+    val status: TripStopStatus?,
+    val approachingAt: String?,
+    val arrivedAt: String?,
+    val skippedAt: String?,
+    val etaDuration: Double?,
+    val etaDistance: Double?,
+    val rawJson: String,
+)
+
 /**
  * Starts a trip for the current user (see [MapSocket.startTrip]).
+ *
+ * A trip with stops, or one linked to your project and task ids (`externalProjectId`, `externalTaskId`), needs a
+ * secret key, so it can't be started from the app: start it from your server, and the app sees its [Trip.stops],
+ * [Trip.currentStopIndex], [Trip.externalProjectId] and [Trip.externalTaskId] in trip and track responses.
  *
  * @property externalId your id for the trip (order, delivery…), 1–128 characters.
  * @property destinationGeofenceTag together with [destinationGeofenceExternalId], the geofence the trip goes to.
@@ -247,7 +406,16 @@ public data class TripUpdate @JvmOverloads constructor(
     val metadata: Map<String, Any?>? = null,
 )
 
-/** A trip. Every field the API returns is also in [rawJson]. */
+/**
+ * A trip. Every field the API returns is also in [rawJson].
+ *
+ * @property externalProjectId your project id, when your server linked the trip to a task; else null.
+ * @property externalTaskId your task id, when your server linked the trip to a task; else null.
+ * @property stops a trip with stops: its stops in order, the last being the destination (the trip's destination
+ *   fields, status and ETA are about it). Empty for a single-destination trip.
+ * @property currentStopIndex a trip with stops: the first stop still pending or approaching; null once every stop is
+ *   done, and for a single-destination trip.
+ */
 public data class Trip(
     val id: String,
     val externalId: String,
@@ -270,6 +438,10 @@ public data class Trip(
     val arrivedAt: String?,
     val endedAt: String?,
     val rawJson: String,
+    val externalProjectId: String? = null,
+    val externalTaskId: String? = null,
+    val stops: List<TripStop> = emptyList(),
+    val currentStopIndex: Int? = null,
 )
 
 /** The answer to starting or updating a trip: the trip and the events the change caused. */

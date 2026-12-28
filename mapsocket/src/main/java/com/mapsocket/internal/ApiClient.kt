@@ -1,11 +1,16 @@
 package com.mapsocket.internal
 
+import com.mapsocket.CheckPoint
 import com.mapsocket.ContextResult
 import com.mapsocket.Coordinate
+import com.mapsocket.ElevationProfile
 import com.mapsocket.ElevationResult
 import com.mapsocket.ElevationUnits
+import com.mapsocket.Geofence
+import com.mapsocket.GeofenceCheckResult
 import com.mapsocket.MapSocketError
 import com.mapsocket.Place
+import com.mapsocket.PointCheckResult
 import com.mapsocket.TripOptions
 import com.mapsocket.TripResult
 import com.mapsocket.TripUpdate
@@ -13,6 +18,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
@@ -108,6 +114,85 @@ internal class ApiClient(
         return JsonModels.elevation(json, units)
     }
 
+    /**
+     * `POST /v1/elevation/profile` with a GeoJSON LineString ([line]) or an encoded [polyline]: exactly one of them.
+     * At most one of [samples] and [spacing]; the server defaults to 100 samples.
+     */
+    suspend fun elevationProfile(
+        line: List<Coordinate>?,
+        polyline: String?,
+        precision: Int?,
+        samples: Int?,
+        spacing: Double?,
+        units: ElevationUnits,
+    ): ElevationProfile {
+        if ((line == null) == (polyline == null)) invalid("Send either a line or a polyline.")
+        if (samples != null && spacing != null) invalid("Send either samples or spacing, not both.")
+        if (samples != null && samples !in 2..MAX_PROFILE_SAMPLES) {
+            invalid("samples must be 2 to $MAX_PROFILE_SAMPLES; got $samples.")
+        }
+        if (spacing != null && !(spacing.isFinite() && spacing >= 1.0)) invalid("spacing must be at least 1 meter.")
+        val body = JSONObject().put("units", units.value)
+        if (line != null) {
+            if (line.size < 2 || line.size > MAX_PROFILE_VERTICES) {
+                invalid("getElevationProfile takes a line of 2 to $MAX_PROFILE_VERTICES points; got ${line.size}.")
+            }
+            line.forEach { requireCoordinate(it.latitude, it.longitude) }
+            val coordinates = JSONArray()
+            line.forEach { coordinates.put(JSONArray().put(it.longitude).put(it.latitude)) }
+            body.put("line", JSONObject().put("type", "LineString").put("coordinates", coordinates))
+        }
+        if (polyline != null) {
+            if (polyline.isEmpty() || polyline.length > MAX_POLYLINE_LENGTH) {
+                invalid("polyline must be 1 to $MAX_POLYLINE_LENGTH characters.")
+            }
+            if (precision != null && precision != 5 && precision != 6) invalid("precision must be 5 or 6.")
+            body.put("polyline", polyline)
+            precision?.let { body.put("precision", it) }
+        }
+        samples?.let { body.put("samples", it) }
+        spacing?.let { body.put("spacing", it) }
+        return JsonModels.elevationProfile(send("POST", "/v1/elevation/profile", body = body), units)
+    }
+
+    /** `GET /v1/search/geofences`: geofences near a point, nearest first. */
+    suspend fun searchGeofences(
+        latitude: Double,
+        longitude: Double,
+        radius: Double? = null,
+        tags: List<String>? = null,
+        limit: Int? = null,
+    ): List<Geofence> {
+        val q = mutableListOf("near" to latLng(latitude, longitude))
+        radius?.let { q += "radius" to num(it) }
+        tags?.takeIf { it.isNotEmpty() }?.let { q += "tags" to it.joinToString(",") }
+        limit?.let { q += "limit" to it.toString() }
+        return JsonModels.geofences(send("GET", "/v1/search/geofences", query = q))
+    }
+
+    /** `POST /v1/geofences/check`: which geofences each point is inside. Results come in input order. */
+    suspend fun checkPoints(points: List<CheckPoint>, tag: String? = null): List<PointCheckResult> {
+        if (points.isEmpty() || points.size > MAX_CHECK_POINTS) {
+            invalid("checkPoints takes 1 to $MAX_CHECK_POINTS points; got ${points.size}.")
+        }
+        points.forEach { requireCoordinate(it.latitude, it.longitude) }
+        val arr = JSONArray()
+        points.forEach { p ->
+            val o = JSONObject().put("latitude", p.latitude).put("longitude", p.longitude)
+            p.id?.let { o.put("id", it) }
+            arr.put(o)
+        }
+        val body = JSONObject().put("points", arr)
+        tag?.let { body.put("tag", it) }
+        return JsonModels.pointChecks(send("POST", "/v1/geofences/check", body = body))
+    }
+
+    /** `GET /v1/geofences/{tag}/{externalId}/check`: is the point inside that geofence, and how far from its edge. */
+    suspend fun checkGeofence(tag: String, externalId: String, latitude: Double, longitude: Double): GeofenceCheckResult {
+        val path = "/v1/geofences/${encode(tag)}/${encode(externalId)}/check"
+        return JsonModels.geofenceCheck(send("GET", path, query = listOf("coordinates" to latLng(latitude, longitude))))
+    }
+
     suspend fun createTrip(userId: String, options: TripOptions): TripResult {
         val body = JSONObject()
             .put("externalId", options.externalId)
@@ -131,6 +216,15 @@ internal class ApiClient(
         update.metadata?.let { body.put("metadata", kotlinToJson(it)) }
         return JsonModels.tripResult(send("PATCH", "/v1/trips/${encode(tripId)}", body = body))
     }
+
+    /** JSON has no NaN or infinity (org.json would throw), and the API refuses anything off the globe. */
+    private fun requireCoordinate(latitude: Double, longitude: Double) {
+        if (!(latitude in -90.0..90.0 && longitude in -180.0..180.0)) {
+            invalid("Coordinates must be latitude -90 to 90 and longitude -180 to 180; got $latitude, $longitude.")
+        }
+    }
+
+    private fun invalid(message: String): Nothing = throw MapSocketError(0, MapSocketError.INVALID_REQUEST, message)
 
     /** One API call with the retry policy applied. Returns the parsed JSON body or throws [MapSocketError]. */
     suspend fun send(
@@ -186,6 +280,10 @@ internal class ApiClient(
 
     companion object {
         const val MAX_ELEVATION_POINTS = 100
+        const val MAX_PROFILE_SAMPLES = 100
+        const val MAX_PROFILE_VERTICES = 1000
+        const val MAX_POLYLINE_LENGTH = 20_000
+        const val MAX_CHECK_POINTS = 1000
 
         /** Turns an HTTP error response into a [MapSocketError], reading `{ error: { code, message } }` when present. */
         fun mapError(response: HttpResponse): MapSocketError {

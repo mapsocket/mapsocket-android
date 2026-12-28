@@ -4,15 +4,19 @@ import com.mapsocket.Chain
 import com.mapsocket.ContextResult
 import com.mapsocket.Coordinate
 import com.mapsocket.ElevationPoint
+import com.mapsocket.ElevationProfile
+import com.mapsocket.ElevationProfilePoint
 import com.mapsocket.ElevationResult
 import com.mapsocket.ElevationUnits
 import com.mapsocket.GeoEvent
 import com.mapsocket.GeoEventType
 import com.mapsocket.Geofence
+import com.mapsocket.GeofenceCheckResult
 import com.mapsocket.GeofenceRef
 import com.mapsocket.LocationFix
 import com.mapsocket.Place
 import com.mapsocket.PlaceRef
+import com.mapsocket.PointCheckResult
 import com.mapsocket.RegionRef
 import com.mapsocket.TrackResult
 import com.mapsocket.TrackedUser
@@ -20,6 +24,9 @@ import com.mapsocket.Trip
 import com.mapsocket.TripMode
 import com.mapsocket.TripResult
 import com.mapsocket.TripStatus
+import com.mapsocket.TripStop
+import com.mapsocket.TripStopEventData
+import com.mapsocket.TripStopStatus
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -106,6 +113,8 @@ internal object JsonModels {
         externalId = o.str("externalId").orEmpty(),
         description = o.str("description").orEmpty(),
         metadata = o.obj("metadata")?.toMap() ?: emptyMap(),
+        externalProjectId = o.str("externalProjectId"),
+        externalTaskId = o.str("externalTaskId"),
     )
 
     fun geofence(o: JSONObject): Geofence = Geofence(
@@ -122,7 +131,12 @@ internal object JsonModels {
         stopDetection = o.bool("stopDetection"),
         currentlyOperating = o.bool("currentlyOperating"),
         rawJson = o.toString(),
+        distance = o.dbl("distance"),
+        externalProjectId = o.str("externalProjectId"),
+        externalTaskId = o.str("externalTaskId"),
     )
+
+    fun geofences(o: JSONObject): List<Geofence> = o.arr("geofences").mapObjects(::geofence)
 
     fun placeRef(o: JSONObject?): PlaceRef? = o?.let {
         PlaceRef(
@@ -163,6 +177,7 @@ internal object JsonModels {
             createdAt = o.str("createdAt").orEmpty(),
             actualCreatedAt = o.str("actualCreatedAt"),
             rawJson = o.toString(),
+            data = o.obj("data")?.toMap(),
         )
     }
 
@@ -182,6 +197,7 @@ internal object JsonModels {
             metadata = it.obj("metadata")?.toMap() ?: emptyMap(),
             lastSeenAt = it.str("lastSeenAt"),
             updatedAt = it.str("updatedAt"),
+            trip = it.obj("trip")?.let(::trip),
         )
     }
 
@@ -224,6 +240,76 @@ internal object JsonModels {
         },
     )
 
+    fun elevationProfile(o: JSONObject, requested: ElevationUnits): ElevationProfile = ElevationProfile(
+        units = ElevationUnits.entries.firstOrNull { it.value == o.str("units") } ?: requested,
+        length = o.dbl("length") ?: 0.0,
+        minElevation = o.dbl("minElevation"),
+        maxElevation = o.dbl("maxElevation"),
+        ascent = o.dbl("ascent"),
+        descent = o.dbl("descent"),
+        elevations = o.arr("elevations").mapObjects {
+            ElevationProfilePoint(
+                it.dbl("latitude") ?: 0.0, it.dbl("longitude") ?: 0.0, it.dbl("distance") ?: 0.0, it.dbl("elevation"),
+            )
+        },
+    )
+
+    fun pointCheck(o: JSONObject): PointCheckResult = PointCheckResult(
+        id = o.str("id"),
+        latitude = o.dbl("latitude") ?: 0.0,
+        longitude = o.dbl("longitude") ?: 0.0,
+        inside = o.bool("inside") ?: false,
+        geofences = o.arr("geofences").mapObjects(::geofenceRef),
+    )
+
+    fun pointChecks(o: JSONObject): List<PointCheckResult> = o.arr("results").mapObjects(::pointCheck)
+
+    fun geofenceCheck(o: JSONObject): GeofenceCheckResult = GeofenceCheckResult(
+        inside = o.bool("inside") ?: false,
+        distance = o.dbl("distance"),
+        geofence = o.obj("geofence")?.let(::geofenceRef),
+    )
+
+    fun tripStop(o: JSONObject, position: Int): TripStop {
+        val eta = o.obj("eta")
+        return TripStop(
+            index = o.int("index") ?: position,
+            externalId = o.str("externalId"),
+            geofenceTag = o.str("geofenceTag"),
+            geofenceExternalId = o.str("geofenceExternalId"),
+            location = point(o.obj("location")),
+            radius = o.dbl("radius"),
+            status = TripStopStatus.fromValue(o.str("status")),
+            approachingAt = o.str("approachingAt"),
+            arrivedAt = o.str("arrivedAt"),
+            skippedAt = o.str("skippedAt"),
+            etaDuration = eta?.dbl("duration"),
+            etaDistance = eta?.dbl("distance"),
+            rawJson = o.toString(),
+        )
+    }
+
+    /** [GeoEvent.data] when it holds a `stop` object; null otherwise. */
+    fun tripStopEventData(data: Map<String, Any?>?): TripStopEventData? {
+        val stop = data?.get("stop") as? Map<*, *> ?: return null
+        val stopIndex = (data["stopIndex"] as? Number)?.toInt()
+        return TripStopEventData(
+            stopIndex = stopIndex,
+            stopCount = (data["stopCount"] as? Number)?.toInt(),
+            stop = tripStop(kotlinToJson(stop) as JSONObject, stopIndex ?: 0),
+        )
+    }
+
+    fun tripStops(a: JSONArray?): List<TripStop> {
+        if (a == null) return emptyList()
+        val out = ArrayList<TripStop>(a.length())
+        for (i in 0 until a.length()) {
+            val o = a.optJSONObject(i) ?: continue
+            out.add(tripStop(o, i))
+        }
+        return out
+    }
+
     fun trip(o: JSONObject): Trip {
         val eta = o.obj("eta")
         val delay = o.obj("delay")
@@ -247,6 +333,10 @@ internal object JsonModels {
             arrivedAt = o.str("arrivedAt"),
             endedAt = o.str("endedAt"),
             rawJson = o.toString(),
+            externalProjectId = o.str("externalProjectId"),
+            externalTaskId = o.str("externalTaskId"),
+            stops = tripStops(o.arr("stops")),
+            currentStopIndex = o.int("currentStopIndex"),
         )
     }
 

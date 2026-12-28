@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+- `getElevationProfile(line, samples, spacing, units)` and `getElevationProfile(polyline, precision, samples, spacing,
+  units)`: `POST /v1/elevation/profile`, returning an `ElevationProfile` (length, min/max elevation, ascent, descent
+  and `ElevationProfilePoint`s with their distance along the line).
+- `searchGeofences(latitude, longitude, radius, tags, limit)`: `GET /v1/search/geofences`, nearest first.
+  `Geofence` gains `distance` (search results only).
+- `checkPoints(points, tag)`: `POST /v1/geofences/check` for up to 1,000 `CheckPoint`s, returning a
+  `PointCheckResult` per point in input order.
+- `checkGeofence(tag, externalId, latitude, longitude)`: `GET /v1/geofences/{tag}/{externalId}/check`, returning a
+  `GeofenceCheckResult` (`inside`, `distance` to the edge, `geofence`).
+- `Trip` gains `stops` (`TripStop`, with `TripStopStatus`), `currentStopIndex`, `externalProjectId` and
+  `externalTaskId`. A single-destination trip, or an API that leaves the keys out, gives an empty `stops` and nulls.
+  Trips with stops or task ids need a secret key to start, so `TripOptions` has no inputs for them: start them from
+  your server.
+- `TrackedUser` gains `trip`, the user's active trip as the track response carries it.
+- `GeofenceRef` and `Geofence` gain `externalProjectId` and `externalTaskId` (null when the geofence has no task).
+- `GeoEventType` gains `APPROACHING_TRIP_STOP`, `ARRIVED_AT_TRIP_STOP` and `FAILED_FRAUD_CHECK` (they were
+  `UNKNOWN` before).
+- `GeoEvent` gains `data` (the event's extra facts as plain Kotlin values, null for most types) and `tripStop`, a
+  typed `TripStopEventData` (`stopIndex`, `stopCount`, `stop`) on trip stop events and on the `UPDATED_TRIP` a skipped
+  stop sends.
+- The new fields are last in their constructors, with defaults, so existing code that builds these models still
+  compiles.
+
 ## 0.1.1 — 2026-12-24
 
 - Track calls now send `speed` (m/s) and `course` (bearing, degrees) when the OS reports them, and leave them out
