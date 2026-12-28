@@ -17,7 +17,11 @@
   your server.
 - `TrackedUser` gains `trip`, the user's active trip as the track response carries it.
 - `GeofenceRef` and `Geofence` gain `externalProjectId` and `externalTaskId` (null when the geofence has no task).
-- `GeoEventType` gains `APPROACHING_TRIP_STOP` and `ARRIVED_AT_TRIP_STOP` (they were `UNKNOWN` before).
+- `GeoEventType` gains `APPROACHING_TRIP_STOP`, `ARRIVED_AT_TRIP_STOP` and `FAILED_FRAUD_CHECK` (they were
+  `UNKNOWN` before).
+- `GeoEvent` gains `data` (the event's extra facts as plain Kotlin values, null for most types) and `tripStop`, a
+  typed `TripStopEventData` (`stopIndex`, `stopCount`, `stop`) on trip stop events and on the `UPDATED_TRIP` a skipped
+  stop sends.
 - The new fields are last in their constructors, with defaults, so existing code that builds these models still
   compiles.
 

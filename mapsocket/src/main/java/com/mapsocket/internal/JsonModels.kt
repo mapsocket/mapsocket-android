@@ -25,6 +25,7 @@ import com.mapsocket.TripMode
 import com.mapsocket.TripResult
 import com.mapsocket.TripStatus
 import com.mapsocket.TripStop
+import com.mapsocket.TripStopEventData
 import com.mapsocket.TripStopStatus
 import org.json.JSONArray
 import org.json.JSONObject
@@ -176,6 +177,7 @@ internal object JsonModels {
             createdAt = o.str("createdAt").orEmpty(),
             actualCreatedAt = o.str("actualCreatedAt"),
             rawJson = o.toString(),
+            data = o.obj("data")?.toMap(),
         )
     }
 
@@ -284,6 +286,17 @@ internal object JsonModels {
             etaDuration = eta?.dbl("duration"),
             etaDistance = eta?.dbl("distance"),
             rawJson = o.toString(),
+        )
+    }
+
+    /** [GeoEvent.data] when it holds a `stop` object; null otherwise. */
+    fun tripStopEventData(data: Map<String, Any?>?): TripStopEventData? {
+        val stop = data?.get("stop") as? Map<*, *> ?: return null
+        val stopIndex = (data["stopIndex"] as? Number)?.toInt()
+        return TripStopEventData(
+            stopIndex = stopIndex,
+            stopCount = (data["stopCount"] as? Number)?.toInt(),
+            stop = tripStop(kotlinToJson(stop) as JSONObject, stopIndex ?: 0),
         )
     }
 

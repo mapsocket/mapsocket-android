@@ -50,6 +50,9 @@ public enum class GeoEventType(public val value: String) {
     /** Trips with stops: the user reached the current stop. For the last stop it comes with [ARRIVED_AT_TRIP_DESTINATION]. */
     ARRIVED_AT_TRIP_STOP("user.arrived_at_trip_stop"),
     STOPPED_TRIP("user.stopped_trip"),
+
+    /** The fix failed the project's fraud checks. */
+    FAILED_FRAUD_CHECK("user.failed_fraud_check"),
     UNKNOWN("unknown");
 
     public companion object {
@@ -141,6 +144,29 @@ public data class GeoEvent(
     val createdAt: String,
     val actualCreatedAt: String?,
     val rawJson: String,
+    /**
+     * Extra facts for some event types, as plain Kotlin values (maps, lists, strings, numbers, booleans); null for
+     * the others. Trip stop events carry `stopIndex`, `stopCount` and `stop` (read them typed with [tripStop]).
+     */
+    val data: Map<String, Any?>? = null,
+) {
+    /**
+     * The `data` of [GeoEventType.APPROACHING_TRIP_STOP] and [GeoEventType.ARRIVED_AT_TRIP_STOP], and of the
+     * [GeoEventType.UPDATED_TRIP] a skipped stop sends; null for other events.
+     */
+    val tripStop: TripStopEventData? by lazy { JsonModels.tripStopEventData(data) }
+}
+
+/**
+ * Which stop a trip stop event is about ([GeoEvent.tripStop]).
+ *
+ * @property stopIndex the stop's index, from 0.
+ * @property stopCount how many stops the trip has.
+ */
+public data class TripStopEventData(
+    val stopIndex: Int?,
+    val stopCount: Int?,
+    val stop: TripStop,
 )
 
 /** The user (device) as MapSocket stores it after a track call. */

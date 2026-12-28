@@ -239,18 +239,18 @@ The app starts single-destination trips. **Trips with stops** and trips **linked
 The app still sees them: `Trip.stops` (each `TripStop` with its `index`, `status`, `location`, geofence or `radius`,
 times and the current stop's ETA), `Trip.currentStopIndex`, `Trip.externalProjectId` and `Trip.externalTaskId`, in
 `updateTrip` results and in every track response as `TrackedUser.trip`. Stops are reached as the user tracks, with
-`GeoEventType.APPROACHING_TRIP_STOP` and `ARRIVED_AT_TRIP_STOP` events (the stop is in the event's `rawJson`, under
-`data`). From the app, restarting such a trip or setting a trip with stops `ARRIVED` is a 403 `secret_key_required`;
+`GeoEventType.APPROACHING_TRIP_STOP` and `ARRIVED_AT_TRIP_STOP` events; `event.tripStop` has the `stopIndex`,
+`stopCount` and the `stop`. From the app, restarting such a trip or setting a trip with stops `ARRIVED` is a 403 `secret_key_required`;
 completing and canceling work as usual. A publishable key never sees a stop's `metadata`.
 
 ```kotlin
 MapSocket.addListener(object : MapSocketListener {
     override fun onEvents(events: List<GeoEvent>, user: TrackedUser?) {
-        if (events.any { it.type == GeoEventType.ARRIVED_AT_TRIP_STOP }) {
-            val trip = user?.trip ?: return
-            val next = trip.currentStopIndex?.let { trip.stops.getOrNull(it) }
-            Log.i("App", if (next == null) "Last stop reached" else "Next stop: ${next.externalId}")
-        }
+        val arrived = events.firstOrNull { it.type == GeoEventType.ARRIVED_AT_TRIP_STOP }?.tripStop ?: return
+        Log.i("App", "Stop ${arrived.stop.index + 1} of ${arrived.stopCount} (${arrived.stop.externalId})")
+        val trip = user?.trip ?: return
+        val next = trip.currentStopIndex?.let { trip.stops.getOrNull(it) }
+        Log.i("App", if (next == null) "Last stop reached" else "Next stop: ${next.externalId}")
     }
 })
 ```

@@ -122,5 +122,56 @@ class TripStopsModelsTest {
     @Test fun tripStopEventTypesAreKnown() {
         assertEquals(GeoEventType.APPROACHING_TRIP_STOP, GeoEventType.fromValue("user.approaching_trip_stop"))
         assertEquals(GeoEventType.ARRIVED_AT_TRIP_STOP, GeoEventType.fromValue("user.arrived_at_trip_stop"))
+        assertEquals(GeoEventType.FAILED_FRAUD_CHECK, GeoEventType.fromValue("user.failed_fraud_check"))
+    }
+
+    @Test fun tripStopEventDataIsParsed() {
+        val r = TrackResult.fromJson(
+            """{"events":[{"id":"e","type":"user.arrived_at_trip_stop","userId":"u","createdAt":"x",
+                "data":{"stopIndex":1,"stopCount":3,"stop":{"index":1,"externalId":"drop-2","geofenceTag":null,
+                  "geofenceExternalId":null,"location":{"type":"Point","coordinates":[-9.16,38.72]},"radius":150,
+                  "status":"arrived","approachingAt":null,"arrivedAt":"2026-12-27T09:20:00.000Z","skippedAt":null,"eta":null}}}]}""",
+        )
+        val e = r.events.single()
+        assertEquals(GeoEventType.ARRIVED_AT_TRIP_STOP, e.type)
+        assertEquals(3, (e.data!!["stopCount"] as Number).toInt())
+        val ts = e.tripStop!!
+        assertEquals(1, ts.stopIndex)
+        assertEquals(3, ts.stopCount)
+        assertEquals(1, ts.stop.index)
+        assertEquals("drop-2", ts.stop.externalId)
+        assertEquals(TripStopStatus.ARRIVED, ts.stop.status)
+        assertEquals(Coordinate(38.72, -9.16), ts.stop.location)
+        assertEquals(150.0, ts.stop.radius!!, 0.0)
+        assertEquals("2026-12-27T09:20:00.000Z", ts.stop.arrivedAt)
+    }
+
+    @Test fun skippedStopOnUpdatedTripHasTripStop() {
+        val r = TrackResult.fromJson(
+            """{"events":[{"id":"e","type":"user.updated_trip","userId":"u","createdAt":"x",
+                "data":{"stopIndex":0,"stopCount":2,"stop":{"status":"skipped","skippedAt":"2026-12-27T09:00:00.000Z"}}}]}""",
+        )
+        val ts = r.events.single().tripStop!!
+        assertEquals(0, ts.stop.index)
+        assertEquals(TripStopStatus.SKIPPED, ts.stop.status)
+    }
+
+    @Test fun eventsWithoutAStopHaveNoTripStop() {
+        val r = TrackResult.fromJson(
+            """{"events":[
+                {"id":"a","type":"user.entered_geofence","userId":"u","createdAt":"x"},
+                {"id":"b","type":"user.updated_trip","userId":"u","createdAt":"x","data":null},
+                {"id":"c","type":"user.failed_fraud_check","userId":"u","createdAt":"x","data":{"reason":"mocked"}},
+                {"id":"d","type":"user.arrived_at_trip_stop","userId":"u","createdAt":"x","data":{"stopIndex":1,"stop":"oops"}}]}""",
+        )
+        val (a, b, c, d) = r.events
+        assertNull(a.data)
+        assertNull(a.tripStop)
+        assertNull(b.data)
+        assertNull(b.tripStop)
+        assertEquals(GeoEventType.FAILED_FRAUD_CHECK, c.type)
+        assertEquals("mocked", c.data!!["reason"])
+        assertNull(c.tripStop)
+        assertNull(d.tripStop)
     }
 }
