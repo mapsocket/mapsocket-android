@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-28
 
 - `getElevationProfile(line, samples, spacing, units)` and `getElevationProfile(polyline, precision, samples, spacing,
   units)`: `POST /v1/elevation/profile`, returning an `ElevationProfile` (length, min/max elevation, ascent, descent

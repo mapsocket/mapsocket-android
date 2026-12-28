@@ -6,7 +6,7 @@ Location tracking, geofencing events, place and region context, elevation and tr
 - Kotlin, coroutines, minSdk 23, compile/target SDK 35
 - Depends only on AndroidX Core, Google Play Services Location and kotlinx-coroutines (HTTP is `HttpURLConnection`,
   JSON is `org.json`)
-- Version 0.1.1. MIT licence.
+- Version 0.2.0. MIT licence.
 
 ## Install
 
@@ -24,7 +24,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.mapsocket:mapsocket-android:v0.1.1")
+    implementation("com.github.mapsocket:mapsocket-android:v0.2.0")
 }
 ```
 
@@ -48,7 +48,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.mapsocket:mapsocket-android:0.1.1")
+    implementation("com.mapsocket:mapsocket-android:0.2.0")
 }
 ```
 
