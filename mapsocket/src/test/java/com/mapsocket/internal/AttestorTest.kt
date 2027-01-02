@@ -693,6 +693,35 @@ class AttestorTest {
         assertTrue(next.isDue())
     }
 
+    @Test fun retireGivesBackTheSchedulesUserToo() {
+        // The schedule belongs to the device's last user, far from due; this user is due because it is someone else.
+        store.attestationUserId = "previous-user"
+        store.attestationNextAt = NOW + 20 * Attestor.HOUR
+        val shared = java.util.concurrent.atomic.AtomicReference<Any?>(null)
+        val entered = CompletableDeferred<Unit>()
+        respond("/v1/fraud/challenge", challengeOk())
+        val stuck = object : IntegrityProvider {
+            override suspend fun requestToken(nonce: String, cloudProjectNumber: Long?): String {
+                entered.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val a = Attestor(api.client, store, stuck, null, clock = { now }, running = shared)
+            val job = a.maybeStart(scope)!!
+            runBlocking { withTimeout(5_000) { entered.await() } }
+            assertEquals("the hold records this run's user", "u1", store.attestationUserId)
+            a.retire()
+            runBlocking { withTimeout(5_000) { job.join() } }
+            assertEquals("previous-user", store.attestationUserId)
+            val b = Attestor(api.client, store, FakeIntegrity(), null, clock = { now }, running = shared)
+            assertTrue("not left waiting on the previous user's next-run time", b.isDue())
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test fun retireGivesTheHoldBack() {
         store.attestationNextAt = 0
         val shared = java.util.concurrent.atomic.AtomicReference<Any?>(null)

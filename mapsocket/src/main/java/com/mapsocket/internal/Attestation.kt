@@ -226,6 +226,10 @@ internal class Attestor(
     @Volatile
     private var heldNextAt: Long = 0
 
+    /** The schedule's user before the hold (the hold records this run's user), given back with [heldNextAt]. */
+    @Volatile
+    private var heldUserId: String? = null
+
     private var runToken: Any? = null
 
     /** The last run [maybeStart] launched, including one started again when it ended. */
@@ -280,7 +284,10 @@ internal class Attestor(
         currentJob?.cancel()
         runToken?.let { running.compareAndSet(it, null) }
         val hold = holdAt
-        if (hold != null && store.attestationNextAt == hold) store.attestationNextAt = heldNextAt
+        if (hold != null && store.attestationNextAt == hold) {
+            store.attestationNextAt = heldNextAt
+            store.attestationUserId = heldUserId
+        }
         holdAt = null
     }
 
@@ -299,6 +306,7 @@ internal class Attestor(
         // (a background wake-up), the next wake-up doesn't ask Play Integrity again at once.
         val now = clock()
         heldNextAt = store.attestationNextAt
+        heldUserId = store.attestationUserId
         store.attestationNextAt = now + IN_PROGRESS
         store.attestationUserId = userId
         holdAt = now + IN_PROGRESS
@@ -395,7 +403,7 @@ internal class Attestor(
     private fun apiError(step: String, e: MapSocketError): AttestOutcome {
         val what = "$step: ${e.status} ${e.code}"
         return when {
-            e.status == 402 -> skip("$what: device attestation needs a paid plan")
+            e.status == 402 -> skip("$what: device attestation isn't on the Sandbox (it needs pay as you go)")
             e.status == 409 -> skip("$what: turn it on and set it up in the dashboard (Settings → Geofencing)")
             e.status == 400 && e.code == "invalid_attestation" ->
                 retryLater("$what: the token was refused (is the package name in the dashboard this app's?)", null)
