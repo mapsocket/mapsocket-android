@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+      Play Integrity (device attestation) declares minSdk 24; the SDK supports 23. The SDK only calls it when the app
+      turns attestation on and the device is on API 24+, so apps on minSdk 23 still build.
+    -->
+    <uses-sdk tools:overrideLibrary="com.google.android.play.core.integrity.client" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
