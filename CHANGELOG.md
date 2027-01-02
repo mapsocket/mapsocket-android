@@ -8,15 +8,19 @@
   at start-up, again shortly before the verdict expires (10% of its lifetime, at least 10 minutes, early; the lifetime
   is measured on the server's clock), and with backoff (1 h doubling to 24 h) after an `unknown` verdict or a
   temporary error. Play Integrity's error codes are mapped to retry later, skip for 24 h, or stop and log. A new user
-  id (a shared device's next user) is attested at once rather than when the last user's verdict is due; a run that
-  ends after the user changed isn't saved, and the new user's run follows it. Calling `initialize` again cancels the
-  old setup's run, drops anything it would still save, and lets the new setup's run start straight away. It runs off
-  the main thread and track calls never wait for it. Needs a paid plan, the setup in the README, and Android 7.0+; it
+  id (a shared device's next user) is attested at once rather than when the last user's verdict is due, starting its
+  own backoff from 1 h; a run that ends after the user changed isn't saved, and the new user's run follows it.
+  Calling `initialize` again cancels the old setup's run, drops anything it would still save, and lets the new setup's
+  run start straight away; a different publishable key or `baseUrl` starts the schedule afresh. A run holds off
+  others for an hour in saved state while it goes, so a process killed mid-run doesn't ask Play Integrity again on
+  the next wake-up. Runs start at `initialize`, `setUserId`, `trackOnce`, and on background fixes only while the app
+  is in the foreground or the foreground service is running (not from a bare PendingIntent wake-up). It runs off the
+  main thread and track calls never wait for it. Needs a paid plan, the setup in the README, and Android 7.0+; it
   does nothing on older devices. Adds no permissions. Apps that leave it off never call Play Integrity.
 - New dependency `com.google.android.play:integrity:1.7.0` (minSdk 24). The SDK's manifest sets
   `tools:overrideLibrary` for it so apps on minSdk 23 still build; the SDK never calls it below API 24.
-  The SDK's consumer ProGuard rules keep the name of `IntegrityManagerFactory`, which it checks for to see whether
-  the library is in the app, so attestation still works in R8-minified release builds.
+  The SDK checks the library is in the app by loading `IntegrityManagerFactory` directly (no lookup by name), and its
+  consumer ProGuard rules keep that class, so attestation still works in R8-minified release builds.
 - Track responses: `TrackedUser.fraud` (`UserFraud`: `passed`, `device`, `rawJson`), with `device` the device's last
   attestation (`DeviceAttestation`: `platform`, `verdict` as `AttestationVerdict`, `attestedAt`, `expiresAt`) or null.
 - With the SDK's publishable key, `user.fraud` now holds only `passed` and `device` (the server leaves out the score,

@@ -122,24 +122,45 @@ internal object AttestationGate {
     /** The Play Integrity library's minSdk. */
     const val MIN_SDK = 24
 
-    /** A class from the Play Integrity library; if it can't load, the app doesn't ship the library. */
-    const val LIBRARY_CLASS = "com.google.android.play.core.integrity.IntegrityManagerFactory"
-
     /** [create] runs only when the app turned attestation on and the device is on [MIN_SDK]+. */
     fun <T> ifAllowed(enabled: Boolean, sdkInt: Int, create: () -> T): T? =
         if (enabled && sdkInt >= MIN_SDK) create() else null
 
     /**
-     * Whether [className] loads (without initializing it). False when an app excludes the Play Integrity library, for
-     * example in a build flavour without Google Play services.
+     * Whether the Play Integrity library is in the app. [probe] touches one of its classes directly (not by name, so
+     * R8's renaming or removing can't fool it); it throws a [LinkageError] such as NoClassDefFoundError when an app
+     * excludes the library, for example in a build flavour without Google Play services.
      */
-    fun libraryPresent(className: String = LIBRARY_CLASS, loader: ClassLoader? = AttestationGate::class.java.classLoader): Boolean =
+    fun libraryPresent(probe: () -> Unit = { PlayIntegrityProvider.probe() }): Boolean =
         try {
-            Class.forName(className, false, loader)
+            probe()
             true
-        } catch (e: Throwable) {
+        } catch (e: LinkageError) {
+            false
+        } catch (e: ClassNotFoundException) {
             false
         }
+}
+
+/** Resetting the saved attestation schedule when [com.mapsocket.MapSocket.initialize] changes the setup. */
+internal object AttestationSchedule {
+    /**
+     * Call before saving the new setup into [s]. Another project (publishable key or API address) starts from nothing:
+     * the old project's verdict, backoff and user say nothing about this one. A changed Cloud project number, or
+     * attestation just turned on, gets a fresh try instead of waiting out the old backoff.
+     */
+    fun resetForSetup(s: StateStore, key: String, baseUrl: String?, cloudProjectNumber: Long?, attestation: Boolean) {
+        val otherProject = s.publishableKey != null && (s.publishableKey != key || s.baseUrl != baseUrl)
+        if (otherProject) {
+            s.attestationNextAt = 0
+            s.attestationFailures = 0
+            s.attestationLifetime = 0
+            s.attestationUserId = null
+        } else if (s.cloudProjectNumber != cloudProjectNumber || (attestation && !s.attestationEnabled)) {
+            s.attestationNextAt = 0
+            s.attestationFailures = 0
+        }
+    }
 }
 
 /** How one attestation run ended. */
@@ -184,6 +205,9 @@ internal class Attestor(
      */
     private val running: AtomicReference<Any?> = AtomicReference(null),
 ) {
+    /** Guards starting a run against [retire], so a run can't start after its Attestor was replaced. */
+    private val lock = Any()
+
     @Volatile
     private var stopped = false
 
@@ -195,14 +219,16 @@ internal class Attestor(
     @Volatile
     private var runUserId: String? = null
 
-    /** The last run's result wasn't saved because the user changed while it ran. */
+    /** The in-progress hold this run saved ([IN_PROGRESS] ahead), and the next-run time it replaced. */
     @Volatile
-    private var lastRunDropped = false
+    private var holdAt: Long? = null
 
     @Volatile
+    private var heldNextAt: Long = 0
+
     private var runToken: Any? = null
 
-    /** The last run [maybeStart] launched, including one it started again after a user change. */
+    /** The last run [maybeStart] launched, including one started again when it ended. */
     @Volatile
     internal var currentJob: Job? = null
         private set
@@ -223,10 +249,12 @@ internal class Attestor(
     }
 
     /**
-     * Starts a run in [scope] when one is due and none is going. Returns at once. When the user changed while the run
-     * went, its result isn't saved and a run for the new user starts as soon as it ends.
+     * Starts a run in [scope] when one is due and none is going. Returns at once. When a run ends and another is due
+     * (the user changed while it went, or [maybeStart] was refused while it held the slot), the next starts then.
      */
-    fun maybeStart(scope: CoroutineScope): Job? {
+    fun maybeStart(scope: CoroutineScope): Job? = start(scope, restarts = 0)
+
+    private fun start(scope: CoroutineScope, restarts: Int): Job? = synchronized(lock) {
         if (!isDue()) return null
         val token = Any()
         if (!running.compareAndSet(null, token)) return null
@@ -236,26 +264,44 @@ internal class Attestor(
         // invokeOnCompletion also runs when the scope was already cancelled and the body never started.
         job.invokeOnCompletion { cause ->
             running.compareAndSet(token, null)
-            if (cause == null && lastRunDropped && !retired) maybeStart(scope)
+            // A few in a row at most, so a schedule that somehow never saves can't loop.
+            if (cause == null && restarts < MAX_RESTARTS && !retired && isDue()) start(scope, restarts + 1)
         }
-        return job
+        job
     }
 
     /**
      * This Attestor is being replaced (initialize ran again): cancel its run, free the one-run slot for the new
-     * Attestor, and drop anything the old run would still save, so the new setup's fresh schedule stands.
+     * Attestor, give back the in-progress hold, and drop anything the old run would still save, so the new setup's
+     * schedule stands.
      */
-    fun retire() {
+    fun retire(): Unit = synchronized(lock) {
         retired = true
         currentJob?.cancel()
         runToken?.let { running.compareAndSet(it, null) }
+        val hold = holdAt
+        if (hold != null && store.attestationNextAt == hold) store.attestationNextAt = heldNextAt
+        holdAt = null
     }
 
     /** One run, whatever the schedule says about it being due (the caller checks [isDue]). Never throws. */
     suspend fun run(): AttestOutcome {
+        if (retired) return AttestOutcome.NotDue
         val userId = store.userId ?: return AttestOutcome.NotDue
         runUserId = userId
-        lastRunDropped = false
+        // A schedule made for another user (a shared device's last user) says nothing about this one: no backoff from
+        // its failures, no lifetime from its verdict.
+        if (store.attestationUserId != userId) {
+            store.attestationFailures = 0
+            store.attestationLifetime = 0
+        }
+        // Hold off other runs while this one goes, in the store: if the process is killed before the result is saved
+        // (a background wake-up), the next wake-up doesn't ask Play Integrity again at once.
+        val now = clock()
+        heldNextAt = store.attestationNextAt
+        store.attestationNextAt = now + IN_PROGRESS
+        store.attestationUserId = userId
+        holdAt = now + IN_PROGRESS
         val deviceId = store.deviceId
         return try {
             attempt(userId, deviceId, newChallengeOnBadNonce = true)
@@ -408,10 +454,10 @@ internal class Attestor(
             return false
         }
         if (store.userId != runUserId) {
-            lastRunDropped = true
             Logger.d("Device attestation: the user changed during the run ($what); not saved, attesting the new user.")
             return false
         }
+        holdAt = null
         return true
     }
 
@@ -428,6 +474,12 @@ internal class Attestor(
 
         /** Never schedule the next run sooner than this after a verdict. */
         const val MIN_RENEW = 10 * MINUTE
+
+        /** How long a run holds off others in the store; replaced by the result, or given back by [retire]. */
+        const val IN_PROGRESS = HOUR
+
+        /** Runs started again in a row when one ends and another is due. */
+        const val MAX_RESTARTS = 3
 
         private val iso = Regex("""^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:?\d{2})$""")
 

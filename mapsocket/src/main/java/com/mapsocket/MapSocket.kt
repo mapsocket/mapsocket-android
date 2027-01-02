@@ -12,6 +12,7 @@ import com.mapsocket.internal.AndroidLocation
 import com.mapsocket.internal.ApiClient
 import com.mapsocket.internal.ApiConfig
 import com.mapsocket.internal.AttestationGate
+import com.mapsocket.internal.AttestationSchedule
 import com.mapsocket.internal.Attestor
 import com.mapsocket.internal.DEFAULT_BASE_URL
 import com.mapsocket.internal.DEFAULT_TIMEOUT_MILLIS
@@ -115,18 +116,15 @@ public object MapSocket {
             // Before the reset below: a run from the old setup still going must not write its schedule over it.
             retireAttestor()
             val s = stateStore(ctx)
-            s.publishableKey = publishableKey.trim()
+            val key = publishableKey.trim()
+            AttestationSchedule.resetForSetup(s, key, options.baseUrl, options.cloudProjectNumber, options.attestation)
+            s.publishableKey = key
             s.baseUrl = options.baseUrl
             s.timeoutMillis = options.timeoutMillis
             s.logLevel = options.logLevel.name
-            // A changed setup gets a fresh try instead of waiting out a backoff from the old one.
-            if (s.cloudProjectNumber != options.cloudProjectNumber || (options.attestation && !s.attestationEnabled)) {
-                s.attestationNextAt = 0
-                s.attestationFailures = 0
-            }
             s.attestationEnabled = options.attestation
             s.cloudProjectNumber = options.cloudProjectNumber
-            build(ctx, s)
+            build(ctx, s, startAttestation = true)
         }
         Logger.i("Initialized MapSocket $VERSION")
         resumeTrackingIfEnabled(ctx)
@@ -480,7 +478,7 @@ public object MapSocket {
     private fun stateStore(ctx: Context): StateStore =
         store ?: PrefsStateStore(ctx.getSharedPreferences(PrefsStateStore.FILE, Context.MODE_PRIVATE)).also { store = it }
 
-    private fun build(ctx: Context, s: StateStore) {
+    private fun build(ctx: Context, s: StateStore, startAttestation: Boolean) {
         val key = s.publishableKey ?: return
         Logger.level = runCatching { LogLevel.valueOf(s.logLevel ?: "") }.getOrDefault(LogLevel.WARNING)
         val client = ApiClient(
@@ -507,7 +505,7 @@ public object MapSocket {
         retireAttestor()
         attestor = attestorFor(ctx, s, client)
         // Start-up: attest now if due. Off the caller's thread; tracking never waits for it.
-        attestor?.maybeStart(scope)
+        if (startAttestation) attestor?.maybeStart(scope)
     }
 
     /** Cancels the current Attestor's run, frees the one-run slot, and makes anything it would still save a no-op. */
@@ -545,7 +543,8 @@ public object MapSocket {
             if (engine != null) return true
             val s = stateStore(ctx)
             if (s.publishableKey == null) return false
-            runCatching { build(ctx, s) }.onFailure { Logger.e("Couldn't restore MapSocket", it) }
+            // Started for background work (a location wake-up, boot): no attestation run here; see handleBackgroundLocation.
+            runCatching { build(ctx, s, startAttestation = false) }.onFailure { Logger.e("Couldn't restore MapSocket", it) }
         }
         return engine != null
     }
@@ -613,8 +612,11 @@ public object MapSocket {
         }
         val options = TrackingOptions.fromJson(s.trackingOptions) ?: TrackingOptions.RESPONSIVE
         val fix = AndroidLocation.toFix(location)
-        val outcome = requireEngine().process(fix, AndroidLocation.isAppInForeground(), options.stopWhenStationary)
-        attestor?.maybeStart(scope)
+        val foreground = AndroidLocation.isAppInForeground()
+        val outcome = requireEngine().process(fix, foreground, options.stopWhenStationary)
+        // Only while the process is sure to live long enough to save the result: the app is in the foreground or the
+        // foreground service keeps it running. A PendingIntent wake-up may be killed seconds later, mid-run.
+        if (foreground || MapSocketForegroundService.running) attestor?.maybeStart(scope)
         deliver(context, fix, outcome, reportErrors = true)
     }
 

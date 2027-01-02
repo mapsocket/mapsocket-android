@@ -57,7 +57,15 @@ internal class PlayIntegrityProvider(context: Context) : IntegrityProvider {
         else -> IntegrityProviderException(PlayIntegrityCodes.OTHER, e.message ?: e.javaClass.simpleName, e)
     }
 
-    private companion object {
-        val DIRECT = Executor { it.run() }
+    companion object {
+        /**
+         * Loads `IntegrityManagerFactory` through a direct reference (no reflection): throws NoClassDefFoundError
+         * when the app doesn't ship the Play Integrity library. See [AttestationGate.libraryPresent].
+         */
+        fun probe() {
+            IntegrityManagerFactory::class.java.name
+        }
+
+        private val DIRECT = Executor { it.run() }
     }
 }

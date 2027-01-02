@@ -654,12 +654,168 @@ class AttestorTest {
         }
     }
 
+    /* ---------------- holds, restarts, a new user's backoff, a new project ---------------- */
+
+    @Test fun aRunHoldsOffOthersInTheStoreBeforeAskingPlayIntegrity() = runTest {
+        respond("/v1/fraud/challenge", challengeOk())
+        respond("/v1/fraud/attest", verdict("passed", "2025-12-12T08:00:00.000Z"))
+        var seen: Long? = null
+        val peek = object : IntegrityProvider {
+            override suspend fun requestToken(nonce: String, cloudProjectNumber: Long?): String {
+                seen = store.attestationNextAt
+                return "token-for-$nonce"
+            }
+        }
+        val a = attestor(peek)
+        a.run()
+        assertEquals("a process killed now isn't due again for an hour", NOW + Attestor.IN_PROGRESS, seen)
+        assertEquals("the verdict replaced the hold", NOW + day - day / 10, store.attestationNextAt)
+    }
+
+    @Test fun aKilledRunIsNotDueAgainUntilTheHoldEnds() = runTest {
+        respond("/v1/fraud/challenge", challengeOk())
+        val killed = object : IntegrityProvider {
+            override suspend fun requestToken(nonce: String, cloudProjectNumber: Long?): String = awaitCancellation()
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val job = attestor(killed).maybeStart(scope)!!
+            runBlocking { withTimeout(5_000) { while (!log.contains("POST /v1/fraud/challenge")) kotlinx.coroutines.delay(10) } }
+            kotlinx.coroutines.delay(50)
+            job.cancel() // as good as the process dying: nothing after the hold is saved
+        } finally {
+            scope.cancel()
+        }
+        // The next process (a new Attestor, same store): not due until the hold ends.
+        val next = attestor(FakeIntegrity())
+        assertFalse(next.isDue())
+        now = NOW + Attestor.IN_PROGRESS
+        assertTrue(next.isDue())
+    }
+
+    @Test fun retireGivesTheHoldBack() {
+        store.attestationNextAt = 0
+        val shared = java.util.concurrent.atomic.AtomicReference<Any?>(null)
+        val entered = CompletableDeferred<Unit>()
+        respond("/v1/fraud/challenge", challengeOk())
+        val stuck = object : IntegrityProvider {
+            override suspend fun requestToken(nonce: String, cloudProjectNumber: Long?): String {
+                entered.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val a = Attestor(api.client, store, stuck, null, clock = { now }, running = shared)
+            val job = a.maybeStart(scope)!!
+            runBlocking { withTimeout(5_000) { entered.await() } }
+            assertEquals(NOW + Attestor.IN_PROGRESS, store.attestationNextAt)
+            a.retire()
+            assertEquals("initialize again with the same setup: the new Attestor is due at once", 0L, store.attestationNextAt)
+            assertNull("the slot is free", shared.get())
+            assertNull("a retired Attestor starts nothing", a.maybeStart(scope))
+            runBlocking { withTimeout(5_000) { job.join() } }
+            val b = Attestor(api.client, store, FakeIntegrity(), null, clock = { now }, running = shared)
+            assertTrue(b.isDue())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun aRetiredAttestorsRunDoesNothing() = runTest {
+        val a = attestor(FakeIntegrity())
+        a.retire()
+        assertEquals(AttestOutcome.NotDue, a.run())
+        assertEquals(0, server.requestCount)
+        assertEquals(0L, store.attestationNextAt)
+    }
+
+    @Test fun aUserChangeAfterTheResultWasSavedStillGetsItsRun() {
+        respond("/v1/fraud/challenge", challengeOk(), challengeOk(nonce2))
+        respond("/v1/fraud/attest", verdict("passed", "2025-12-12T08:00:00.000Z"), verdict("passed", "2025-12-12T08:00:00.000Z"))
+        // setUserId("u2") lands just after u1's verdict is saved, while u1's job still holds the slot.
+        val racy = object : StateStore by store {
+            override var attestationLifetime: Long
+                get() = store.attestationLifetime
+                set(v) {
+                    store.attestationLifetime = v
+                    if (store.userId == "u1" && v > 0) store.userId = "u2"
+                }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val a = Attestor(api.client, racy, FakeIntegrity(), null, clock = { now })
+            val job = a.maybeStart(scope)!!
+            runBlocking {
+                withTimeout(5_000) {
+                    job.join()
+                    while (a.currentJob === job) kotlinx.coroutines.delay(10)
+                    a.currentJob!!.join()
+                }
+            }
+            val challenges = log.filter { it.startsWith("POST") }.zip(bodies).filter { it.first == "POST /v1/fraud/challenge" }
+            assertEquals(listOf("u1", "u2"), challenges.map { it.second.getString("userId") })
+            assertEquals("u2", store.attestationUserId)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun aNewUserDoesntInheritTheLastUsersBackoff() = runTest {
+        store.attestationFailures = 5 // u1's: the next wait would be 24 h
+        store.attestationLifetime = 30 * day
+        store.attestationNextAt = NOW + day
+        store.userId = "u2"
+        respond("/v1/fraud/challenge", apiError(503, "unavailable"))
+        val out = attestor(FakeIntegrity()).run()
+        assertTrue(out is AttestOutcome.RetryLater)
+        assertEquals("u2 starts the ladder at 1 h", NOW + hour, store.attestationNextAt)
+        assertEquals(1, store.attestationFailures)
+        assertEquals(0L, store.attestationLifetime)
+        assertEquals("u2", store.attestationUserId)
+    }
+
+    @Test fun anotherProjectStartsTheScheduleAfresh() {
+        fun saved() = InMemoryStateStore().apply {
+            publishableKey = "pk_live_a"
+            baseUrl = null
+            cloudProjectNumber = 1L
+            attestationEnabled = true
+            attestationNextAt = NOW + day
+            attestationFailures = 4
+            attestationLifetime = day
+            attestationUserId = "u1"
+        }
+        val sameSetup = saved().also { AttestationSchedule.resetForSetup(it, "pk_live_a", null, 1L, true) }
+        assertEquals(NOW + day, sameSetup.attestationNextAt)
+        assertEquals(4, sameSetup.attestationFailures)
+
+        for (s in listOf(
+            saved().also { AttestationSchedule.resetForSetup(it, "pk_live_b", null, 1L, true) },
+            saved().also { AttestationSchedule.resetForSetup(it, "pk_live_a", "https://staging.example.test", 1L, true) },
+        )) {
+            assertEquals(0L, s.attestationNextAt)
+            assertEquals(0, s.attestationFailures)
+            assertEquals(0L, s.attestationLifetime)
+            assertNull(s.attestationUserId)
+        }
+
+        val newNumber = saved().also { AttestationSchedule.resetForSetup(it, "pk_live_a", null, 2L, true) }
+        assertEquals(0L, newNumber.attestationNextAt)
+        assertEquals(0, newNumber.attestationFailures)
+        assertEquals("same project: the verdict's user stands", "u1", newNumber.attestationUserId)
+
+        val firstInit = InMemoryStateStore().also { AttestationSchedule.resetForSetup(it, "pk_live_a", null, null, false) }
+        assertEquals(0L, firstInit.attestationNextAt)
+    }
+
     /* ---------------- setup gate and parsing ---------------- */
 
-    /** The gate looks the library up by name, so a minified app must keep that name (R8 would otherwise rename it). */
-    @Test fun consumerRulesKeepThePlayIntegrityClassName() {
+    /** The class the gate loads is kept whole in minified apps (not just its name, which still allows removing it). */
+    @Test fun consumerRulesKeepThePlayIntegrityClass() {
         val rules = java.io.File("consumer-rules.pro").readText()
-        assertTrue(rules.lines().any { it.trim() == "-keepnames class ${AttestationGate.LIBRARY_CLASS}" })
+        val cls = com.google.android.play.core.integrity.IntegrityManagerFactory::class.java.name
+        assertTrue(rules.lines().any { it.trim() == "-keep class $cls" })
     }
 
     /** The gate MapSocket builds the Attestor (and so the Play Integrity provider) through. */
@@ -674,11 +830,8 @@ class AttestorTest {
 
     @Test fun aMissingPlayIntegrityLibraryIsDetected() {
         assertTrue("on the test classpath", AttestationGate.libraryPresent())
-        assertFalse(AttestationGate.libraryPresent("com.google.android.play.core.integrity.NotHere"))
-        assertEquals(
-            com.google.android.play.core.integrity.IntegrityManagerFactory::class.java.name,
-            AttestationGate.LIBRARY_CLASS,
-        )
+        assertFalse(AttestationGate.libraryPresent { throw NoClassDefFoundError("com/google/android/play/core/integrity/IntegrityManagerFactory") })
+        assertFalse(AttestationGate.libraryPresent { throw ClassNotFoundException("IntegrityManagerFactory") })
     }
 
     @Test fun parsesIsoTimes() {
