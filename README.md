@@ -8,7 +8,7 @@ Location tracking, geofencing events, place and region context, elevation and tr
 - Depends only on AndroidX Core, Google Play Services Location, Google Play Integrity (used only when you turn on
   [device attestation](#device-attestation-play-integrity)) and kotlinx-coroutines (HTTP is `HttpURLConnection`, JSON
   is `org.json`)
-- Version 0.2.0. MIT licence.
+- Version 0.3.0. MIT licence.
 
 ## Install
 
@@ -26,7 +26,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.mapsocket:mapsocket-android:v0.2.0")
+    implementation("com.github.mapsocket:mapsocket-android:v0.3.0")
 }
 ```
 
@@ -50,7 +50,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.mapsocket:mapsocket-android:0.2.0")
+    implementation("com.mapsocket:mapsocket-android:0.3.0")
 }
 ```
 
