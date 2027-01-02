@@ -165,8 +165,8 @@ background, in which case the SDK falls back to background updates at the same r
 
 Off by default. When it is on, the SDK proves to MapSocket that it runs in your genuine app on a device that passes
 Google Play's integrity checks, and the verdict feeds MapSocket's fraud checks (the track response reports it as
-`result.user?.fraud?.device`). It needs a paid plan, and Android 7.0 (API 24) or later: on older devices, and on
-devices without the Google Play Store, it does nothing.
+`result.user?.fraud?.device`). It isn't on the free Sandbox (it needs pay as you go), and it needs Android 7.0
+(API 24) or later: on older devices, and on devices without the Google Play Store, it does nothing.
 
 ```kotlin
 MapSocket.initialize(this, "pk_live_example", MapSocketOptions(attestation = true))

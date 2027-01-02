@@ -15,8 +15,8 @@
   others for an hour in saved state while it goes, so a process killed mid-run doesn't ask Play Integrity again on
   the next wake-up. Runs start at `initialize`, `setUserId`, `trackOnce`, and on background fixes only while the app
   is in the foreground or the foreground service is running (not from a bare PendingIntent wake-up). It runs off the
-  main thread and track calls never wait for it. Needs a paid plan, the setup in the README, and Android 7.0+; it
-  does nothing on older devices. Adds no permissions. Apps that leave it off never call Play Integrity.
+  main thread and track calls never wait for it. Needs pay as you go (not the free Sandbox), the setup in the
+  README, and Android 7.0+; it does nothing on older devices. Adds no permissions. Apps that leave it off never call Play Integrity.
 - New dependency `com.google.android.play:integrity:1.7.0` (minSdk 24). The SDK's manifest sets
   `tools:overrideLibrary` for it so apps on minSdk 23 still build; the SDK never calls it below API 24.
   The SDK checks the library is in the app by loading `IntegrityManagerFactory` directly (no lookup by name), and its

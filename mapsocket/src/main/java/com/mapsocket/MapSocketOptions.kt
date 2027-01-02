@@ -16,8 +16,8 @@ public enum class LogLevel { NONE, ERROR, WARNING, INFO, DEBUG }
  *   When on, the SDK asks MapSocket for a challenge, gets a Play Integrity token for it and sends it back, off the main
  *   thread: at start-up, again shortly before the verdict expires, and with backoff after errors. Tracking never
  *   waits for it.
- *   Needs a paid plan, the setup in the README (Google Cloud project, service account, package name in the
- *   dashboard) and Android 7.0 (API 24) or later; on older devices it does nothing.
+ *   Needs pay as you go (not the free Sandbox), the setup in the README (Google Cloud project, service account,
+ *   package name in the dashboard) and Android 7.0 (API 24) or later; on older devices it does nothing.
  * @property cloudProjectNumber the Google Cloud project number with the Play Integrity API, sent with each token
  *   request. Google requires it for apps distributed only outside Google Play; apps on Google Play use the project
  *   linked in the Play Console and can leave it null.
