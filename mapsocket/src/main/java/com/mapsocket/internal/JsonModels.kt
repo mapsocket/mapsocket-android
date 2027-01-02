@@ -1,6 +1,8 @@
 package com.mapsocket.internal
 
+import com.mapsocket.AttestationVerdict
 import com.mapsocket.Chain
+import com.mapsocket.DeviceAttestation
 import com.mapsocket.ContextResult
 import com.mapsocket.Coordinate
 import com.mapsocket.ElevationPoint
@@ -27,6 +29,7 @@ import com.mapsocket.TripStatus
 import com.mapsocket.TripStop
 import com.mapsocket.TripStopEventData
 import com.mapsocket.TripStopStatus
+import com.mapsocket.UserFraud
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -198,6 +201,21 @@ internal object JsonModels {
             lastSeenAt = it.str("lastSeenAt"),
             updatedAt = it.str("updatedAt"),
             trip = it.obj("trip")?.let(::trip),
+            fraud = userFraud(it.obj("fraud")),
+            recordedAt = it.str("recordedAt"),
+        )
+    }
+
+    fun userFraud(o: JSONObject?): UserFraud? = o?.let {
+        UserFraud(passed = it.bool("passed"), device = deviceAttestation(it.obj("device")), rawJson = it.toString())
+    }
+
+    fun deviceAttestation(o: JSONObject?): DeviceAttestation? = o?.let {
+        DeviceAttestation(
+            platform = it.str("platform").orEmpty(),
+            verdict = AttestationVerdict.fromValue(it.str("verdict")),
+            attestedAt = it.str("attestedAt"),
+            expiresAt = it.str("expiresAt"),
         )
     }
 

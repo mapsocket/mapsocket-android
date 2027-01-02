@@ -76,6 +76,9 @@ dependencies {
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("com.google.android.gms:play-services-location:21.3.0")
+    // Device attestation (opt-in `attestation` option). Only loaded when an app turns it on; adds no permissions.
+    // Its minSdk is 24: the manifest's tools:overrideLibrary keeps the SDK on 23, and the SDK skips it below API 24.
+    implementation("com.google.android.play:integrity:1.7.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")

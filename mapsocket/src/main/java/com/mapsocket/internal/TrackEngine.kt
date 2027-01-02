@@ -34,6 +34,19 @@ internal object IsoTime {
     }
 }
 
+/** The device's time zone for the track body's `timeZone`. */
+internal object TimeZones {
+    /**
+     * `TimeZone.getDefault().id`, an IANA name on Android. Left out when empty, over the API's 64-character limit, or a
+     * custom `GMT+hh:mm` / `GMT-hh:mm` id (not an IANA name; the API would ignore it anyway).
+     */
+    fun deviceDefault(): String? = runCatching { TimeZone.getDefault().id }.getOrNull()?.takeIf(::isSendable)
+
+    private val customOffset = Regex("""^GMT[+-]\d{1,2}(:?\d{2})?$""")
+
+    fun isSendable(id: String): Boolean = id.isNotBlank() && id.length <= 64 && !customOffset.matches(id)
+}
+
 internal object TrackBody {
     const val MAX_METADATA_KEYS = 32
 
@@ -46,6 +59,7 @@ internal object TrackBody {
         device: DeviceInfo,
         description: String?,
         metadata: Map<String, Any?>?,
+        timeZone: String? = null,
     ): JSONObject {
         val o = JSONObject()
             .put("userId", userId)
@@ -63,6 +77,7 @@ internal object TrackBody {
             .put("deviceMake", device.deviceMake.take(64))
             .put("deviceModel", device.deviceModel.take(64))
             .put("recordedAt", IsoTime.format(fix.recordedAtMillis))
+        timeZone?.let { o.put("timeZone", it) }
         // Weak signals for the server-side fraud score; never acted on here.
         device.emulator?.let { o.put("emulator", it) }
         device.rooted?.let { o.put("rooted", it) }
@@ -98,6 +113,7 @@ internal class TrackEngine(
     private val detector: StationaryDetector = StationaryDetector(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val retry: RetryPolicy = RetryPolicy(),
+    private val timeZone: () -> String? = TimeZones::deviceDefault,
 ) {
     private val mutex = Mutex()
 
@@ -133,6 +149,7 @@ internal class TrackEngine(
             device = device,
             description = store.description,
             metadata = store.metadata,
+            timeZone = timeZone(),
         )
 
         val replayed = mutableListOf<TrackResult>()
