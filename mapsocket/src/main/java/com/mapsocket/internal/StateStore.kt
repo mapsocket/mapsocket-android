@@ -33,6 +33,9 @@ internal interface StateStore {
     /** How long the last verdict lasts (millis, by the server's clock); 0 before the first one. */
     var attestationLifetime: Long
 
+    /** The user id the attestation schedule above belongs to; a different current user is due at once. */
+    var attestationUserId: String?
+
     /** A random id made once per install (not the hardware id), sent as `deviceId`. */
     val deviceId: String
 }
@@ -54,6 +57,7 @@ internal class InMemoryStateStore : StateStore {
     override var attestationNextAt: Long = 0
     override var attestationFailures: Int = 0
     override var attestationLifetime: Long = 0
+    override var attestationUserId: String? = null
     override val deviceId: String = UUID.randomUUID().toString()
 }
 
@@ -126,6 +130,9 @@ internal class PrefsStateStore(private val prefs: SharedPreferences) : StateStor
     override var attestationLifetime: Long
         get() = prefs.getLong(ATTESTATION_LIFETIME, 0)
         set(v) = prefs.edit().putLong(ATTESTATION_LIFETIME, v).apply()
+    override var attestationUserId: String?
+        get() = str(ATTESTATION_USER)
+        set(v) = put(ATTESTATION_USER, v)
 
     override val deviceId: String
         get() = synchronized(this) {
@@ -151,5 +158,6 @@ internal class PrefsStateStore(private val prefs: SharedPreferences) : StateStor
         private const val ATTESTATION_NEXT = "attestationNextAt"
         private const val ATTESTATION_FAILURES = "attestationFailures"
         private const val ATTESTATION_LIFETIME = "attestationLifetime"
+        private const val ATTESTATION_USER = "attestationUserId"
     }
 }

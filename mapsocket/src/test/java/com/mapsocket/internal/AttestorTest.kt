@@ -78,7 +78,8 @@ class AttestorTest {
             }
         }
         server.start()
-        store = InMemoryStateStore().apply { userId = "u1" }
+        // A schedule made for u1, the current user (a different user is due at once; see the user-change tests).
+        store = InMemoryStateStore().apply { userId = "u1"; attestationUserId = "u1" }
         // No retries inside ApiClient unless a test asks for them, so each API error is one request.
         api = TestApi(server, Dispatchers.IO, retry = RetryPolicy(maxRetries = 0))
     }
@@ -548,7 +549,118 @@ class AttestorTest {
         }
     }
 
+    /* ---------------- a new user, a new setup ---------------- */
+
+    @Test fun aNewUserIsDueAtOnce() = runTest {
+        respond("/v1/fraud/challenge", challengeOk(), challengeOk(nonce2))
+        respond("/v1/fraud/attest", verdict("passed", "2025-12-12T08:00:00.000Z"), verdict("passed", "2025-12-12T08:00:00.000Z"))
+        val a = attestor(FakeIntegrity())
+        a.run()
+        assertFalse("u1 attested: not due until renewal", a.isDue())
+
+        store.userId = "u2"
+        assertTrue("a shared device's next user is attested straight away", a.isDue())
+        a.run()
+        assertEquals("u2", bodies.last().getString("userId"))
+        assertEquals("u2", store.attestationUserId)
+        assertFalse(a.isDue())
+    }
+
+    @Test fun anUpgradedInstallWithoutAScheduleOwnerIsDueOnce() {
+        store.attestationNextAt = NOW + hour
+        store.attestationUserId = null
+        assertTrue(attestor(FakeIntegrity()).isDue())
+    }
+
+    @Test fun aRunThatEndsAfterTheUserChangedIsNotSavedAndTheNewUserIsAttested() {
+        respond("/v1/fraud/challenge", challengeOk(), challengeOk(nonce2))
+        respond("/v1/fraud/attest", verdict("passed", "2025-12-12T08:00:00.000Z"), verdict("failed", "2025-12-11T14:00:00.000Z"))
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val first = object : IntegrityProvider {
+            var calls = 0
+            override suspend fun requestToken(nonce: String, cloudProjectNumber: Long?): String {
+                if (calls++ == 0) {
+                    entered.complete(Unit)
+                    release.await()
+                }
+                return "token-for-$nonce"
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val a = attestor(first)
+            val job = a.maybeStart(scope)!!
+            runBlocking { withTimeout(5_000) { entered.await() } }
+            store.userId = "u2"
+            assertNull("u1's run still holds the slot", a.maybeStart(scope))
+            release.complete(Unit)
+            runBlocking {
+                withTimeout(5_000) {
+                    job.join()
+                    while (a.currentJob === job) kotlinx.coroutines.delay(10)
+                    a.currentJob!!.join()
+                }
+            }
+            val challenges = bodies.filterIndexed { i, _ -> log.filter { it.startsWith("POST") }[i] == "POST /v1/fraud/challenge" }
+            assertEquals(listOf("u1", "u2"), challenges.map { it.getString("userId") })
+            assertEquals("u2", store.attestationUserId)
+            assertEquals("u2's verdict (failed, 6 h) set the schedule, not u1's", NOW + 6 * hour - 36 * Attestor.MINUTE, store.attestationNextAt)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun aReplacedSetupFreesTheSlotAndItsLateResultIsDropped() {
+        val shared = java.util.concurrent.atomic.AtomicReference<Any?>(null)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        // Play's Task can't be cancelled: the old run's token request ends after it was replaced, with a setup error.
+        val old = object : IntegrityProvider {
+            override suspend fun requestToken(nonce: String, cloudProjectNumber: Long?): String {
+                entered.complete(Unit)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { release.await() }
+                throw IntegrityProviderException(PlayIntegrityCodes.CLOUD_PROJECT_NUMBER_IS_INVALID, "bad number")
+            }
+        }
+        respond("/v1/fraud/challenge", challengeOk(), challengeOk(nonce2))
+        respond("/v1/fraud/attest", verdict("passed", "2025-12-12T08:00:00.000Z"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val a = Attestor(api.client, store, old, 1L, clock = { now }, running = shared)
+            val oldJob = a.maybeStart(scope)!!
+            runBlocking { withTimeout(5_000) { entered.await() } }
+
+            // initialize() again with the right number: the old Attestor is retired, the schedule reset.
+            a.retire()
+            store.attestationNextAt = 0
+            store.attestationFailures = 0
+            val fresh = FakeIntegrity()
+            val b = Attestor(api.client, store, fresh, 123456789L, clock = { now }, running = shared)
+            val newJob = b.maybeStart(scope)
+            assertNotNull("the new setup starts at once", newJob)
+            runBlocking { withTimeout(5_000) { newJob!!.join() } }
+            assertEquals(123456789L, fresh.calls.single().second)
+            val renew = NOW + day - day / 10
+            assertEquals(renew, store.attestationNextAt)
+
+            release.complete(Unit)
+            runBlocking { withTimeout(5_000) { oldJob.join() } }
+            assertEquals("the old run's stop didn't push the schedule out by a day", renew, store.attestationNextAt)
+            assertTrue(b.isDue().not())
+            assertNull("the old Attestor starts nothing more", a.maybeStart(scope))
+        } finally {
+            scope.cancel()
+        }
+    }
+
     /* ---------------- setup gate and parsing ---------------- */
+
+    /** The gate looks the library up by name, so a minified app must keep that name (R8 would otherwise rename it). */
+    @Test fun consumerRulesKeepThePlayIntegrityClassName() {
+        val rules = java.io.File("consumer-rules.pro").readText()
+        assertTrue(rules.lines().any { it.trim() == "-keepnames class ${AttestationGate.LIBRARY_CLASS}" })
+    }
 
     /** The gate MapSocket builds the Attestor (and so the Play Integrity provider) through. */
     @Test fun theGateNeverMakesTheProviderWhenOffOrTooOld() {

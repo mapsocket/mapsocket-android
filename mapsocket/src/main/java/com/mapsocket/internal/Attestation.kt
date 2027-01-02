@@ -10,7 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import java.util.Calendar
 import java.util.TimeZone
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
 
@@ -178,34 +178,84 @@ internal class Attestor(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Google: "a long timeout is recommended (e.g. 1 minute)" for classic requests. */
     private val tokenTimeoutMillis: Long = 60_000,
-    /** Set while a run is going; shared so a rebuilt SDK doesn't start a second one. */
-    private val running: AtomicBoolean = AtomicBoolean(false),
+    /**
+     * The token of the run going now, or null. Shared across rebuilds of the SDK so only one run goes at a time; a
+     * token rather than a flag so a replaced Attestor ([retire]) can hand the slot to the new one straight away.
+     */
+    private val running: AtomicReference<Any?> = AtomicReference(null),
 ) {
     @Volatile
     private var stopped = false
 
+    /** Replaced by a new setup ([retire]): starts nothing and saves nothing more. */
+    @Volatile
+    private var retired = false
+
+    /** The user the run going now attests for. */
+    @Volatile
+    private var runUserId: String? = null
+
+    /** The last run's result wasn't saved because the user changed while it ran. */
+    @Volatile
+    private var lastRunDropped = false
+
+    @Volatile
+    private var runToken: Any? = null
+
+    /** The last run [maybeStart] launched, including one it started again after a user change. */
+    @Volatile
+    internal var currentJob: Job? = null
+        private set
+
     /**
-     * A run is due: not stopped in this process, a user id is set, and the next-run time has come. A next-run time
-     * further off than the schedule ever sets (24 h, or the last verdict's lifetime if longer) was set while the
-     * device clock was ahead: due now, so a corrected clock doesn't stop attestation for months.
+     * A run is due: not stopped in this process, a user id is set, and either the schedule was made for another user
+     * (a new user is attested at once) or the next-run time has come. A next-run time further off than the schedule
+     * ever sets (24 h, or the last verdict's lifetime if longer) was set while the device clock was ahead: due now, so
+     * a corrected clock doesn't stop attestation for months.
      */
     fun isDue(): Boolean {
-        if (stopped || store.userId == null) return false
+        if (stopped || retired) return false
+        val userId = store.userId ?: return false
+        if (store.attestationUserId != userId) return true
         val now = clock()
         val nextAt = store.attestationNextAt
         return now >= nextAt || nextAt - now > max(DAY, store.attestationLifetime)
     }
 
-    /** Starts a run in [scope] when one is due and none is going. Returns at once. */
+    /**
+     * Starts a run in [scope] when one is due and none is going. Returns at once. When the user changed while the run
+     * went, its result isn't saved and a run for the new user starts as soon as it ends.
+     */
     fun maybeStart(scope: CoroutineScope): Job? {
-        if (!isDue() || !running.compareAndSet(false, true)) return null
+        if (!isDue()) return null
+        val token = Any()
+        if (!running.compareAndSet(null, token)) return null
+        runToken = token
+        val job = scope.launch { run() }
+        currentJob = job
         // invokeOnCompletion also runs when the scope was already cancelled and the body never started.
-        return scope.launch { run() }.also { job -> job.invokeOnCompletion { running.set(false) } }
+        job.invokeOnCompletion { cause ->
+            running.compareAndSet(token, null)
+            if (cause == null && lastRunDropped && !retired) maybeStart(scope)
+        }
+        return job
+    }
+
+    /**
+     * This Attestor is being replaced (initialize ran again): cancel its run, free the one-run slot for the new
+     * Attestor, and drop anything the old run would still save, so the new setup's fresh schedule stands.
+     */
+    fun retire() {
+        retired = true
+        currentJob?.cancel()
+        runToken?.let { running.compareAndSet(it, null) }
     }
 
     /** One run, whatever the schedule says about it being due (the caller checks [isDue]). Never throws. */
     suspend fun run(): AttestOutcome {
         val userId = store.userId ?: return AttestOutcome.NotDue
+        runUserId = userId
+        lastRunDropped = false
         val deviceId = store.deviceId
         return try {
             attempt(userId, deviceId, newChallengeOnBadNonce = true)
@@ -253,9 +303,11 @@ internal class Attestor(
         }
         val lifetime = lifetime(challenge, result, now)
         val nextAt = now + renewAfter(lifetime)
+        if (!maySave("verdict")) return AttestOutcome.Verdict(result.verdict, nextAt)
         store.attestationLifetime = lifetime
         store.attestationFailures = 0
         store.attestationNextAt = nextAt
+        store.attestationUserId = runUserId
         Logger.i("Device attestation: ${result.verdict.value}, expires ${result.expiresAt ?: "(not given)"}.")
         return AttestOutcome.Verdict(result.verdict, nextAt)
     }
@@ -319,25 +371,48 @@ internal class Attestor(
         val failures = store.attestationFailures
         val wait = min(DAY, max(HOUR shl min(failures, 5), (retryAfterSeconds ?: 0) * 1000))
         val nextAt = clock() + wait
+        if (!maySave(reason)) return nextAt
         store.attestationFailures = failures + 1
         store.attestationNextAt = nextAt
+        store.attestationUserId = runUserId
         Logger.w("Device attestation: $reason; trying again in ${wait / MINUTE} min.")
         return nextAt
     }
 
     private fun skip(reason: String): AttestOutcome {
         val nextAt = clock() + DAY
+        if (!maySave(reason)) return AttestOutcome.Skipped(reason, nextAt)
         store.attestationNextAt = nextAt
+        store.attestationUserId = runUserId
         Logger.w("Device attestation skipped: $reason. Trying again in 24 h.")
         return AttestOutcome.Skipped(reason, nextAt)
     }
 
     private fun stop(reason: String): AttestOutcome {
-        stopped = true
         val nextAt = clock() + DAY
+        if (!maySave(reason)) return AttestOutcome.Stopped(reason, nextAt)
+        stopped = true
         store.attestationNextAt = nextAt
+        store.attestationUserId = runUserId
         Logger.e("Device attestation stopped: $reason.")
         return AttestOutcome.Stopped(reason, nextAt)
+    }
+
+    /**
+     * Whether this run's result may go into the schedule: this Attestor is still the SDK's (not [retire]d by a new
+     * setup, whose fresh schedule it would overwrite), and the user is still the one it attested for.
+     */
+    private fun maySave(what: String): Boolean {
+        if (retired) {
+            Logger.d("Device attestation: a run from a replaced setup ended ($what); not saved.")
+            return false
+        }
+        if (store.userId != runUserId) {
+            lastRunDropped = true
+            Logger.d("Device attestation: the user changed during the run ($what); not saved, attesting the new user.")
+            return false
+        }
+        return true
     }
 
     companion object {

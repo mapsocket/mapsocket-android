@@ -41,7 +41,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The MapSocket Android SDK.
@@ -67,8 +67,8 @@ public object MapSocket {
     )
     private val main = Handler(Looper.getMainLooper())
     private val lock = Any()
-    /** One attestation run at a time, across rebuilds of the SDK in this process. */
-    private val attestationRunning = AtomicBoolean(false)
+    /** One attestation run at a time, across rebuilds of the SDK in this process (the running run's token). */
+    private val attestationRunning = AtomicReference<Any?>(null)
 
     @Volatile private var appContext: Context? = null
     @Volatile private var store: StateStore? = null
@@ -112,6 +112,8 @@ public object MapSocket {
         options.cloudProjectNumber?.let { validate(it > 0, "cloudProjectNumber must be a positive Google Cloud project number.") }
         val ctx = context.applicationContext ?: context
         synchronized(lock) {
+            // Before the reset below: a run from the old setup still going must not write its schedule over it.
+            retireAttestor()
             val s = stateStore(ctx)
             s.publishableKey = publishableKey.trim()
             s.baseUrl = options.baseUrl
@@ -502,9 +504,16 @@ public object MapSocket {
         appContext = ctx
         api = client
         engine = TrackEngine(client, s, queue, device)
+        retireAttestor()
         attestor = attestorFor(ctx, s, client)
         // Start-up: attest now if due. Off the caller's thread; tracking never waits for it.
         attestor?.maybeStart(scope)
+    }
+
+    /** Cancels the current Attestor's run, frees the one-run slot, and makes anything it would still save a no-op. */
+    private fun retireAttestor() {
+        attestor?.retire()
+        attestor = null
     }
 
     /**
